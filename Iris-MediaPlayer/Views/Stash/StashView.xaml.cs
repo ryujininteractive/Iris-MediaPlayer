@@ -29,6 +29,9 @@ public sealed partial class StashView : UserControl
     private Place _current = new("Home");
     /// <summary>Pages playback has made out of date; each reloads the next time it's shown.</summary>
     private readonly HashSet<string> _stale = [];
+    private VideoMenu? _menu;
+    /// <summary>A scene picked in the main search, opened as soon as its server's pages are up.</summary>
+    private StashItem? _pending;
     private bool _isActive;
     private bool _hasLoaded;
 
@@ -36,12 +39,26 @@ public sealed partial class StashView : UserControl
     {
         InitializeComponent();
         Tabs.Items = TabNames;
-        StashSession.Changed += () => DispatcherQueue.TryEnqueue(() => _ = ShowCurrentStateAsync());
+        MediaServers.CurrentChanged += kind =>
+        {
+            if (kind == MediaServerKind.Stash)
+                DispatcherQueue.TryEnqueue(() => _ = ShowCurrentStateAsync());
+        };
+        BrowseRoot.ContextRequested += (_, args) =>
+        {
+            if (args.OriginalSource is FrameworkElement { DataContext: StashItem { IsPlayable: true } scene } card && _client is not null)
+                _menu?.Show(card, StashUi.ToMediaItem(_client, scene), args);
+        };
 
         HomePage.ItemInvoked += (_, item) => Open(item);
         HomePage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
         BrowsePage.ItemInvoked += (_, item) => Open(item);
         ScenePage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
+        ScenePage.Deleted += (_, _) =>
+        {
+            _stale.UnionWith(["Home", "List", "Scene"]);
+            Show(_history.Count > 0 ? _history.Pop() : new Place("Home"), goingBack: true);
+        };
         ScenePage.ScopeRequested += (_, scope) => Navigate(new Place("List", StashKind.Scene, scope));
     }
 
@@ -68,6 +85,36 @@ public sealed partial class StashView : UserControl
         ShowConnectRoot();
     }
 
+    /// <summary>The right-click menu, shared with the rest of Iris.</summary>
+    public VideoMenu? Menu
+    {
+        get => _menu;
+        set => _menu = ScenePage.Menu = value;
+    }
+
+    /// <summary>Opens a scene's page once this server's pages are showing.</summary>
+    public void OpenItem(StashItem scene)
+    {
+        _pending = scene;
+        // After the server switch this may come with, which is queued first.
+        DispatcherQueue.TryEnqueue(OpenPending);
+    }
+
+    private void OpenPending()
+    {
+        if (_client is null || BrowseRoot.Visibility != Visibility.Visible || _pending is not { } scene)
+            return;
+        _pending = null;
+        Open(scene);
+    }
+
+    /// <summary>Adding was cancelled or finished: back to the library, when a server is connected.</summary>
+    public void EndConnect()
+    {
+        if (ConnectRoot.Visibility == Visibility.Visible && StashSession.Current is not null)
+            _ = ShowCurrentStateAsync();
+    }
+
     private async Task ShowCurrentStateAsync()
     {
         _hasLoaded = true;
@@ -83,6 +130,7 @@ public sealed partial class StashView : UserControl
         ServerNameText.Text = StashSession.ServerName;
         _history.Clear();
         Show(new Place("Home"));
+        OpenPending();
         await HomePage.LoadAsync(_client, CancellationToken.None);
     }
 
@@ -206,12 +254,7 @@ public sealed partial class StashView : UserControl
     }
 
     private void ServerMenu_Opening(object? sender, object e)
-        => ServerMenu.Fill(ServerMenuFlyout, MediaServerKind.Stash, StashSession.Address is { } address ? $"Connected to {address}" : null,
-            () => Refresh_Click(this, new RoutedEventArgs()), () =>
-            {
-                StashSession.Disconnect();
-                return Task.CompletedTask;
-            });
+        => ServerMenu.Fill(ServerMenuFlyout, StashSession.Current, () => Refresh_Click(this, new RoutedEventArgs()));
 
     // ---------- Connecting ----------
 
@@ -221,10 +264,10 @@ public sealed partial class StashView : UserControl
         BrowseRoot.Visibility = Visibility.Collapsed;
         HomePage.IsActive = false;
         ErrorBar.IsOpen = false;
-        AddressBox.Text = StashSession.Address ?? string.Empty;
+        AddressBox.Text = NameBox.Text = string.Empty;
         ApiKeyBox.Password = string.Empty;
         // Cancel goes back to another connected server, or to what Stash showed before.
-        CancelButton.Visibility = MediaServers.IsConnected(MediaServerKind.Jellyfin) || StashSession.IsConnected
+        CancelButton.Visibility = MediaServers.All.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
         AddressBox.Focus(FocusState.Programmatic);
     }
@@ -257,7 +300,6 @@ public sealed partial class StashView : UserControl
             await client.CheckAsync();
             ApiKeyBox.Password = string.Empty;
             StashSession.Save(client, NameBox.Text);
-            MediaServers.Active = MediaServerKind.Stash;
         }
         catch (StashException exception)
         {
@@ -274,12 +316,7 @@ public sealed partial class StashView : UserControl
         }
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e)
-    {
-        if (StashSession.IsConnected)
-            _ = ShowCurrentStateAsync();
-        MediaServers.RequestAdd(MediaServerKind.None);
-    }
+    private void Cancel_Click(object sender, RoutedEventArgs e) => MediaServers.RequestAdd(MediaServerKind.None);
 
     private void ShowError(string message)
     {

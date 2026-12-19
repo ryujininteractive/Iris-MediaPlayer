@@ -140,6 +140,14 @@
                                         AutomationProperties.Name="Favorite">
                                     <FontIcon x:Name="FavoriteGlyph" Glyph="&#xEB51;" FontSize="16" />
                                 </Button>
+                                <Button x:Name="CollectionButton" Style="{StaticResource IrisRoundGhostButtonStyle}" Click="Collection_Click"
+                                        ToolTipService.ToolTip="Add to a collection" AutomationProperties.Name="Add to a collection">
+                                    <FontIcon Glyph="&#xE710;" FontSize="16" />
+                                </Button>
+                                <Button x:Name="DeleteButton" Style="{StaticResource IrisRoundGhostButtonStyle}" Click="Delete_Click"
+                                        ToolTipService.ToolTip="Delete from the server" AutomationProperties.Name="Delete from the server">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="16" />
+                                </Button>
                             </StackPanel>
 
                             <StackPanel x:Name="ProgressPanel" Orientation="Horizontal" Spacing="12">

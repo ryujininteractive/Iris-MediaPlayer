@@ -21,6 +21,7 @@ internal sealed class MpvPlayback : IDisposable
     private const int ShutdownEvent = 1;
     private const int EndFileEvent = 7;
     private const int FileLoadedEvent = 8;
+    private const int PlaybackRestartEvent = 21;
     private const int FlagFormat = (int)MpvPropertyFormat.Flag;
     private const int Int64Format = (int)MpvPropertyFormat.Int64;
     private const int DoubleFormat = (int)MpvPropertyFormat.Double;
@@ -69,6 +70,8 @@ internal sealed class MpvPlayback : IDisposable
             SetOption("osc", "no");
             SetOption("osd-level", "0");
             SetOption("input-default-bindings", "no");
+            // Above 100% mpv amplifies the sound, for videos that are too quiet.
+            SetOption("volume-max", "200");
             // mpv's built-in scripts (stats, console, menus, the youtube-dl hook that runs on every web
             // address…) aren't used by Iris. Options this mpv build doesn't know are skipped.
             foreach (var script in new[] { "ytdl", "load-stats-overlay", "load-console", "load-auto-profiles",
@@ -107,6 +110,8 @@ internal sealed class MpvPlayback : IDisposable
             // end any silence being hurried through.
             Observe($"af-metadata/{SilenceFilterLabel}", (int)MpvPropertyFormat.String);
             Observe("seeking", FlagFormat);
+            // True while a stream waits for more data.
+            Observe("paused-for-cache", FlagFormat);
 
             _eventThread = new Thread(EventLoop)
             {
@@ -128,7 +133,9 @@ internal sealed class MpvPlayback : IDisposable
     /// With keep-open, mpv pauses on the last frame of a finished video and stays paused for the next
     /// file, so playback is unpaused here explicitly.
     /// </summary>
-    public void LoadFile(string filePath, double startSeconds = 0)
+    /// <param name="headers">"Name: value" lines sent with every request for this file.</param>
+    /// <param name="subtitleUrls">Subtitle files to load along with it.</param>
+    public void LoadFile(string filePath, double startSeconds = 0, IReadOnlyList<string>? headers = null, IReadOnlyList<string>? subtitleUrls = null)
     {
         var start = startSeconds > 0 ? startSeconds.ToString("0.###", CultureInfo.InvariantCulture) : "0";
         lock (_gate)
@@ -137,7 +144,18 @@ internal sealed class MpvPlayback : IDisposable
             ThrowIfError(MpvNative.mpv_set_property_string(_handle, "start", start), "set start position");
         }
         SetPaused(false);
+        // Both lists start empty for every file, so one server's sign-in never goes along to the next address.
+        SetList("http-header-fields", headers ?? []);
+        SetList("sub-files", subtitleUrls ?? []);
         RunCommand("loadfile", filePath, "replace");
+    }
+
+    /// <summary>Entries are added one by one because they may hold the commas mpv splits lists at.</summary>
+    private void SetList(string option, IReadOnlyList<string> values)
+    {
+        RunCommand("change-list", option, "clr", "");
+        foreach (var value in values)
+            RunCommand("change-list", option, "append", value);
     }
 
     public void Stop()
@@ -303,6 +321,92 @@ internal sealed class MpvPlayback : IDisposable
         {
             ThrowIfDisposed();
             ThrowIfError(MpvNative.mpv_set_property_double(_handle, "time-pos", DoubleFormat, ref positionSeconds), "seek");
+        }
+    }
+
+    // Dragging the seek bar sends one seek at a time: the next goes out once the last one's frame is on
+    // screen, always to the newest position, so slow files don't fall behind. Guarded by _gate.
+    private static readonly TimeSpan ScrubTimeout = TimeSpan.FromSeconds(1);
+    private double? _scrubTarget;
+    private DateTime? _scrubSentUtc;
+
+    /// <summary>Shows the nearest keyframe to <paramref name="positionSeconds"/> while the seek bar is dragged.</summary>
+    public void ScrubTo(double positionSeconds)
+    {
+        lock (_gate)
+        {
+            _scrubTarget = positionSeconds;
+            if (_scrubSentUtc is null || DateTime.UtcNow - _scrubSentUtc >= ScrubTimeout)
+                SendScrub();
+        }
+    }
+
+    /// <summary>The drag is over; drops any seek still waiting.</summary>
+    public void EndScrub()
+    {
+        lock (_gate)
+        {
+            _scrubTarget = null;
+            _scrubSentUtc = null;
+        }
+    }
+
+    private void SendScrub()
+    {
+        if (_scrubTarget is not { } target)
+            return;
+        _scrubTarget = null;
+        _scrubSentUtc = DateTime.UtcNow;
+        RunCommand("seek", target.ToString("0.###", CultureInfo.InvariantCulture), "absolute+keyframes");
+    }
+
+    private void OnFrameShown()
+    {
+        lock (_gate)
+        {
+            _scrubSentUtc = null;
+            try
+            {
+                SendScrub();
+            }
+            catch (InvalidOperationException)
+            {
+                // The video closed or can't seek; the next drag movement tries again.
+            }
+        }
+    }
+
+    /// <summary>What mpv is doing right now, for the stats in the playback sheet.</summary>
+    public PlaybackStats GetStats()
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            var hardware = GetStringProperty("hwdec-current");
+            var decoder = string.IsNullOrEmpty(hardware) || hardware == "no" ? "Software" : "Hardware";
+            if (GetStringProperty("video-format") is { Length: > 0 } codec)
+                decoder += $" · {codec}";
+
+            var resolution = "—";
+            if (MpvNative.mpv_get_property(_handle, "width", Int64Format, out var width) >= 0
+                && MpvNative.mpv_get_property(_handle, "height", Int64Format, out var height) >= 0)
+            {
+                resolution = $"{width} × {height}";
+                if (MpvNative.mpv_get_property_double(_handle, "container-fps", DoubleFormat, out var fps) >= 0 && fps > 0)
+                    resolution += $" · {fps.ToString("0.##", CultureInfo.CurrentCulture)} fps";
+            }
+
+            long dropped = 0;
+            foreach (var counter in new[] { "frame-drop-count", "decoder-frame-drop-count" })
+            {
+                if (MpvNative.mpv_get_property(_handle, counter, Int64Format, out var count) >= 0)
+                    dropped += count;
+            }
+
+            var buffer = MpvNative.mpv_get_property_double(_handle, "demuxer-cache-duration", DoubleFormat, out var seconds) >= 0
+                ? $"{seconds.ToString("0.0", CultureInfo.CurrentCulture)} s"
+                : "—";
+            return new PlaybackStats(decoder, resolution, dropped.ToString(CultureInfo.CurrentCulture), buffer);
         }
     }
 
@@ -532,6 +636,12 @@ internal sealed class MpvPlayback : IDisposable
                 continue;
             }
 
+            if (mpvEvent.EventId == PlaybackRestartEvent)
+            {
+                OnFrameShown();
+                continue;
+            }
+
             if (mpvEvent.EventId == EndFileEvent && mpvEvent.Data != IntPtr.Zero)
             {
                 var endFile = Marshal.PtrToStructure<MpvEventEndFile>(mpvEvent.Data);
@@ -607,6 +717,8 @@ internal sealed class MpvPlayback : IDisposable
         }
     }
 }
+
+public sealed record PlaybackStats(string Decoder, string Resolution, string DroppedFrames, string Buffer);
 
 /// <summary>
 /// The area subtitles are laid out in, as fractions of the window height. <see cref="IsPicture"/> is

@@ -1,82 +1,74 @@
 using Iris_MediaPlayer.Services;
+using Iris_MediaPlayer.Services.Jellyfin;
 using Microsoft.UI.Xaml.Controls;
 using System;
-using System.Threading.Tasks;
 
 namespace Iris_MediaPlayer.Views.Servers;
 
 /// <summary>
-/// The server chip's menu, shared by every media-server page: who's signed in, the connected servers
-/// (tick on the one shown; pick another to switch), Add server › Jellyfin / Stash / Plex (coming soon),
-/// Refresh, and Sign out (Jellyfin) or Disconnect (Stash).
+/// The server chip's menu, shared by every media-server page: the saved servers and users (tick on the
+/// one shown; pick another to switch), another user for Jellyfin, Add server, Refresh, and Sign out
+/// (Jellyfin) or Disconnect (the rest).
 /// </summary>
 internal static class ServerMenu
 {
-    public static void Fill(MenuFlyout menu, MediaServerKind current, string? signedInAs, Action refresh, Func<Task> signOut)
+    public static void Fill(MenuFlyout menu, SavedServer? current, Action refresh)
     {
         menu.Items.Clear();
-        if (!string.IsNullOrEmpty(signedInAs))
-        {
-            menu.Items.Add(new MenuFlyoutItem { Text = signedInAs, IsEnabled = false, Icon = Icon("") });
-            menu.Items.Add(new MenuFlyoutSeparator());
-        }
+        if (current is null)
+            return;
 
-        foreach (var kind in new[] { MediaServerKind.Jellyfin, MediaServerKind.Stash })
+        foreach (var server in MediaServers.All)
         {
-            if (!MediaServers.IsConnected(kind))
-                continue;
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = $"{MediaServers.DisplayName(kind)}  ·  {kind}",
-                IsChecked = kind == current,
-                Icon = Icon(GlyphFor(kind))
-            };
+            var item = new ToggleMenuFlyoutItem { Text = server.Label, IsChecked = server.Id == current.Id, Icon = Icon(GlyphFor(server.Kind)) };
             item.Click += (_, _) =>
             {
-                if (kind != current)
-                    MediaServers.Active = kind;
+                if (server.Id != current.Id)
+                    MediaServers.Active = server;
                 else
                     item.IsChecked = true;
             };
             menu.Items.Add(item);
         }
 
-        var add = new MenuFlyoutSubItem { Text = "Add server", Icon = Icon("") };
-        foreach (var kind in new[] { MediaServerKind.Jellyfin, MediaServerKind.Stash, MediaServerKind.Plex })
-        {
-            var connected = MediaServers.IsConnected(kind);
-            var item = new MenuFlyoutItem
-            {
-                Text = kind switch
-                {
-                    MediaServerKind.Plex => "Plex  ·  Coming soon",
-                    _ when connected => $"{kind}  ·  Connected",
-                    _ => kind.ToString()
-                },
-                IsEnabled = kind != MediaServerKind.Plex && !connected,
-                Icon = Icon(GlyphFor(kind))
-            };
-            item.Click += (_, _) => MediaServers.RequestAdd(kind);
-            add.Items.Add(item);
-        }
         menu.Items.Add(new MenuFlyoutSeparator());
+        if (current.Kind == MediaServerKind.Jellyfin)
+            menu.Items.Add(Item("Add another user…", "\uE77B", () => MediaServers.RequestAdd(MediaServerKind.Jellyfin, current.Address)));
+        var add = new MenuFlyoutSubItem { Text = "Add server", Icon = Icon("\uE710") };
+        add.Items.Add(Item("Jellyfin", GlyphFor(MediaServerKind.Jellyfin), () => MediaServers.RequestAdd(MediaServerKind.Jellyfin)));
+        add.Items.Add(Item("WebDAV", GlyphFor(MediaServerKind.WebDav), () => MediaServers.RequestAdd(MediaServerKind.WebDav)));
+        if (AppSettings.StashEnabled)
+            add.Items.Add(Item("Stash", GlyphFor(MediaServerKind.Stash), () => MediaServers.RequestAdd(MediaServerKind.Stash)));
+        var plex = Item("Plex  ·  Coming soon", GlyphFor(MediaServerKind.Plex), () => { });
+        plex.IsEnabled = false;
+        add.Items.Add(plex);
         menu.Items.Add(add);
 
         menu.Items.Add(new MenuFlyoutSeparator());
-        var refreshItem = new MenuFlyoutItem { Text = "Refresh", Icon = Icon("") };
-        refreshItem.Click += (_, _) => refresh();
-        menu.Items.Add(refreshItem);
-        var signOutItem = new MenuFlyoutItem { Text = current == MediaServerKind.Stash ? "Disconnect" : "Sign out", Icon = Icon("") };
-        signOutItem.Click += async (_, _) => await signOut();
-        menu.Items.Add(signOutItem);
+        menu.Items.Add(Item("Refresh", "\uE72C", refresh));
+        menu.Items.Add(Item(current.Kind == MediaServerKind.Jellyfin ? "Sign out" : "Disconnect", "\uF3B1", async () =>
+        {
+            if (current.Kind == MediaServerKind.Jellyfin)
+                await JellyfinSession.SignOutAsync(current);
+            else
+                MediaServers.Remove(current);
+        }));
     }
 
     public static string GlyphFor(MediaServerKind kind) => kind switch
     {
-        MediaServerKind.Stash => "",
-        MediaServerKind.Plex => "",
-        _ => ""
+        MediaServerKind.Stash => "\uE8F1",
+        MediaServerKind.Plex => "\uE768",
+        MediaServerKind.WebDav => "\uE8B7",
+        _ => "\uE774"
     };
+
+    private static MenuFlyoutItem Item(string text, string glyph, Action click)
+    {
+        var item = new MenuFlyoutItem { Text = text, Icon = Icon(glyph) };
+        item.Click += (_, _) => click();
+        return item;
+    }
 
     private static FontIcon Icon(string glyph) => new() { Glyph = glyph };
 }

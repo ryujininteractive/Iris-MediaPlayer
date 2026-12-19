@@ -47,9 +47,9 @@ internal static class JellyfinUi
     {
         var detail = item.Type == "Episode" && item.SeriesName is { } series
             ? item.EpisodeCode.Length > 0 ? $"{series}  ·  {item.EpisodeCode}" : series
-            : context ?? JellyfinSession.ServerName ?? "Jellyfin";
+            : context ?? client.ServerName;
         var extension = "." + ((source?.Container ?? item.Container)?.Split(',')[0] ?? "mkv");
-        return new MediaItem(Key(item), item.Name, string.Empty, detail, extension, item.DateCreated)
+        return new MediaItem(Key(client, item), item.Name, string.Empty, detail, extension, item.DateCreated)
         {
             StreamUrl = client.GetStreamUrl(item, source?.Id),
             ServerResumeSeconds = item.ResumeSeconds,
@@ -60,7 +60,15 @@ internal static class JellyfinUi
         };
     }
 
-    public static string Key(JellyfinItem item) => $"jellyfin://{JellyfinSession.ServerId}/{item.Id}";
+    /// <summary>The same for showing it outside Jellyfin (collections, Home), where cards are wide.</summary>
+    public static MediaItem ToCardMedia(JellyfinClient client, JellyfinItem item)
+    {
+        var media = ToMediaItem(client, item);
+        media.Thumbnail = Load(client.GetImageUrl(item, JellyfinImage.Wide, WideWidth), decodeWidth: WideWidth);
+        return media;
+    }
+
+    public static string Key(JellyfinClient client, JellyfinItem item) => $"jellyfin://{client.ServerId}/{item.Id}";
 
     /// <summary>
     /// The facts line under a title: community rating, critic score, year, age rating, running time,

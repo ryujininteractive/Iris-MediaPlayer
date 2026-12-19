@@ -48,7 +48,7 @@
             </StackPanel>
             <BreadcrumbBar x:Name="Breadcrumb" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
                            ItemClicked="Breadcrumb_ItemClicked" />
-            <Button Grid.Column="2" Style="{StaticResource IrisOutlineButtonStyle}" Height="32" Padding="14,0" FontSize="13" FontWeight="Medium">
+            <Button x:Name="SortButton" Grid.Column="2" Style="{StaticResource IrisOutlineButtonStyle}" Height="32" Padding="14,0" FontSize="13" FontWeight="Medium">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <TextBlock x:Name="SortText" Text="Sort: Name" />
                     <FontIcon Glyph="&#xE70D;" FontSize="10" />

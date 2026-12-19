@@ -42,6 +42,7 @@ internal static class StashUi
             StreamUrl = client.GetStreamUrl(scene.Id),
             ServerResumeSeconds = scene.ResumeSeconds,
             StartAtSeconds = startAt,
+            ServerChapters = scene.Markers.Select(marker => (marker.Seconds, (string?)marker.Title)).ToList(),
             Remote = new StashPlaybackReporter(client, scene.Id, scene.DurationSeconds),
             Thumbnail = scene.Image
         };

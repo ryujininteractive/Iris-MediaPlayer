@@ -133,6 +133,17 @@ public sealed class StashClient
         return ReadScene(scene);
     }
 
+    /// <summary>
+    /// Deletes a scene from Stash, and its video file too when asked. Newer versions also have
+    /// scenesDestroy; this one has been there all along.
+    /// </summary>
+    public async Task DeleteSceneAsync(string id, bool deleteFile)
+    {
+        using var _ = await QueryAsync("mutation($input: SceneDestroyInput!) { sceneDestroy(input: $input) }",
+            new JsonObject { ["input"] = new JsonObject { ["id"] = id, ["delete_file"] = deleteFile, ["delete_generated"] = true } },
+            CancellationToken.None, "delete this scene");
+    }
+
     // ---------- Performers, studios, tags ----------
 
     public async Task<StashPage> FindAsync(StashKind kind, string? search, int page, int perPage, bool popularFirst,

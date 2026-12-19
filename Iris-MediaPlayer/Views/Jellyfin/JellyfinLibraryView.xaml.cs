@@ -34,12 +34,28 @@ public sealed partial class JellyfinLibraryView : UserControl
     /// <summary>A film, show or video was clicked.</summary>
     public event EventHandler<JellyfinItem>? ItemInvoked;
 
-    public string? LibraryId => _favoritesOnly ? null : _path.FirstOrDefault()?.Id;
+    /// <summary>The search being shown, or null for a library.</summary>
+    public string? SearchText { get; private set; }
+
+    /// <summary>Shows everything on the server that matches <paramref name="text"/>.</summary>
+    public Task SearchAsync(JellyfinClient client, string text)
+    {
+        _client = client;
+        SearchText = text;
+        _favoritesOnly = false;
+        _path.Clear();
+        Filters.Visibility = SortButton.Visibility = Visibility.Collapsed;
+        return LoadAsync();
+    }
+
+    public string? LibraryId => SearchText is not null ? string.Empty : _favoritesOnly ? null : _path.FirstOrDefault()?.Id;
 
     /// <summary>Shows <paramref name="library"/>, or every favorite when it's null.</summary>
     public Task ShowAsync(JellyfinClient client, JellyfinItem? library)
     {
         _client = client;
+        SearchText = null;
+        Filters.Visibility = SortButton.Visibility = Visibility.Visible;
         _favoritesOnly = library is null;
         _path.Clear();
         if (library is not null)
@@ -67,7 +83,9 @@ public sealed partial class JellyfinLibraryView : UserControl
         try
         {
             var parent = _path.Count > 0 ? _path[^1] : null;
-            var items = await _client.GetLibraryItemsAsync(parent, _filter, _sort, cancel.Token);
+            var items = SearchText is { } text
+                ? await _client.SearchAsync(text, 100, cancel.Token)
+                : await _client.GetLibraryItemsAsync(parent, _filter, _sort, cancel.Token);
             if (cancel.IsCancellationRequested)
                 return;
 
@@ -80,7 +98,12 @@ public sealed partial class JellyfinLibraryView : UserControl
             ItemsScroller.ChangeView(null, keepScroll ? offset : 0, null, disableAnimation: true);
             UpdateHeader(items.Count);
 
-            if (items.Count == 0)
+            if (items.Count == 0 && SearchText is not null)
+            {
+                Message.Show("\uE721", "Nothing found", "No films, shows or episodes match. Try fewer words.");
+                Message.Visibility = Visibility.Visible;
+            }
+            else if (items.Count == 0)
             {
                 Message.Show("", _filter == JellyfinFilter.All ? "Nothing here yet" : "Nothing matches",
                     _filter switch
@@ -109,8 +132,8 @@ public sealed partial class JellyfinLibraryView : UserControl
 
     private void UpdateHeader(int? count)
     {
-        Eyebrow.Text = (JellyfinSession.ServerName ?? "Jellyfin").ToUpperInvariant();
-        PageTitle.Text = _favoritesOnly ? "Favorites" : _path.Count > 0 ? _path[^1].Name : "Library";
+        Eyebrow.Text = (_client?.ServerName ?? "Jellyfin").ToUpperInvariant();
+        PageTitle.Text = SearchText is { } text ? $"Results for “{text}”" : _favoritesOnly ? "Favorites" : _path.Count > 0 ? _path[^1].Name : "Library";
         if (count is { } total)
         {
             var noun = _path.FirstOrDefault()?.CollectionType switch
@@ -119,7 +142,7 @@ public sealed partial class JellyfinLibraryView : UserControl
                 "tvshows" when _path.Count == 1 => total == 1 ? "show" : "shows",
                 _ => total == 1 ? "item" : "items"
             };
-            CountText.Text = $"{total} {noun}" + (_filter == JellyfinFilter.All || _favoritesOnly ? string.Empty : " shown");
+            CountText.Text = $"{total} {noun}" + (SearchText is not null || _filter == JellyfinFilter.All || _favoritesOnly ? string.Empty : " shown");
         }
         Breadcrumb.ItemsSource = _path.Count > 1 ? _path.Select(item => item.Name).ToList() : null;
     }

@@ -44,7 +44,7 @@ public sealed class JellyfinClient
     private const string ListFields =
         "&fields=Overview,Genres,DateCreated,PremiereDate,ProductionYear,RunTimeTicks,Container,SeriesName,"
         + "ParentIndexNumber,IndexNumber,ChildCount,RecursiveItemCount,Status,EndDate,OfficialRating,CommunityRating,"
-        + "CriticRating,Taglines&enableImageTypes=Primary,Backdrop,Thumb,Logo&imageTypeLimit=1&enableUserData=true";
+        + "CriticRating,Taglines,CanDelete&enableImageTypes=Primary,Backdrop,Thumb,Logo&imageTypeLimit=1&enableUserData=true";
 
     public JellyfinClient(string address, string? accessToken = null, string? userId = null)
     {
@@ -56,6 +56,10 @@ public sealed class JellyfinClient
     public string Address { get; }
     public string? AccessToken { get; private set; }
     public string? UserId { get; private set; }
+
+    /// <summary>The saved server this client is for; used in the keys of its videos.</summary>
+    public string ServerId { get; init; } = string.Empty;
+    public string ServerName { get; init; } = "Jellyfin";
 
     /// <summary>"jelly.example.com" → "http://jelly.example.com"; drops a trailing slash or "/web".</summary>
     public static string NormalizeAddress(string address)
@@ -201,6 +205,15 @@ public sealed class JellyfinClient
             return ReadItemArray(json.RootElement).ToList();
     }
 
+    /// <summary>The newest films, episodes and home videos from every library.</summary>
+    public async Task<IReadOnlyList<JellyfinItem>> GetNewestVideosAsync(int limit, CancellationToken cancel = default)
+    {
+        var query = $"/Items?userId={RequireUser()}&recursive=true&includeItemTypes=Movie,Episode,Video&isMissing=false"
+                    + $"&sortBy=DateCreated&sortOrder=Descending&limit={limit}&enableTotalRecordCount=false" + ListFields;
+        using var json = await SendAsync(HttpMethod.Get, query, null, cancel, "load what's new");
+        return ReadItems(json.RootElement).Where(item => item.IsPlayable).ToList();
+    }
+
     // ---------- Libraries and folders ----------
 
     /// <summary>
@@ -251,7 +264,7 @@ public sealed class JellyfinClient
     public async Task<JellyfinItem> GetItemAsync(string itemId, CancellationToken cancel = default)
     {
         var userId = RequireUser();
-        const string fields = "?fields=Overview,Genres,People,Studios,Taglines,MediaSources,RemoteTrailers,ChildCount,Status,EndDate";
+        const string fields = "?fields=Overview,Genres,People,Studios,Taglines,MediaSources,RemoteTrailers,ChildCount,Status,EndDate,DateCreated,CanDelete";
         JsonDocument json;
         try
         {
@@ -323,6 +336,24 @@ public sealed class JellyfinClient
             null, cancel, "load the episodes");
         return ReadItems(json.RootElement).ToList();
     }
+
+    // ---------- Search and delete ----------
+
+    /// <summary>Films, shows, episodes and other videos whose name matches, best match first.</summary>
+    public async Task<IReadOnlyList<JellyfinItem>> SearchAsync(string text, int limit, CancellationToken cancel = default)
+    {
+        using var json = await SendAsync(HttpMethod.Get, $"/Items?userId={RequireUser()}&searchTerm={Uri.EscapeDataString(text)}&limit={limit}"
+            + "&recursive=true&includeItemTypes=Movie,Series,Episode,Video&enableTotalRecordCount=false" + ListFields, null, cancel, "search Jellyfin");
+        return ReadItems(json.RootElement).ToList();
+    }
+
+    /// <summary>Deletes a title and its files from the server. Only for items with <see cref="JellyfinItem.CanDelete"/>.</summary>
+    public async Task DeleteAsync(string itemId)
+    {
+        using var _ = await SendAsync(HttpMethod.Delete, $"/Items/{itemId}", null, CancellationToken.None, DeleteAction);
+    }
+
+    private const string DeleteAction = "delete this";
 
     // ---------- Marks ----------
 
@@ -445,6 +476,7 @@ public sealed class JellyfinClient
 
         double resume = 0;
         bool favorite = false, played = false;
+        DateTime? lastPlayed = null;
         int? unplayed = null;
         if (element.TryGetProperty("UserData", out var userData) && userData.ValueKind == JsonValueKind.Object)
         {
@@ -453,6 +485,7 @@ public sealed class JellyfinClient
             favorite = GetBool(userData, "IsFavorite");
             played = GetBool(userData, "Played");
             unplayed = GetInt(userData, "UnplayedItemCount");
+            lastPlayed = GetDate(userData, "LastPlayedDate");
         }
 
         return new JellyfinItem
@@ -501,7 +534,9 @@ public sealed class JellyfinClient
             ParentBackdropTag = GetStrings(element, "ParentBackdropImageTags").FirstOrDefault(),
             ResumeSeconds = resume,
             IsFavorite = favorite,
-            IsPlayed = played
+            IsPlayed = played,
+            LastPlayed = lastPlayed,
+            CanDelete = GetBool(element, "CanDelete")
         };
     }
 
@@ -587,6 +622,7 @@ public sealed class JellyfinClient
             {
                 throw new JellyfinException((int)response.StatusCode switch
                 {
+                    401 when action == DeleteAction => "Couldn't delete this: the server refused.",
                     401 => action == "sign in" ? "Wrong username or password." : "The server signed you out. Sign in again.",
                     403 => $"Couldn't {action}: the server refused.",
                     404 => $"Couldn't {action}: this server doesn't support it.",

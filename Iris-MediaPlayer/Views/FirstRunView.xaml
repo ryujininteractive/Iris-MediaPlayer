@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Iris_MediaPlayer.Views.FirstRunView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Iris_MediaPlayer.Views.Controls"
+    TabFocusNavigation="Cycle">
+
+    <!-- Three steps over the whole window the first time Iris opens. Everything here is also in Settings. -->
+    <Grid Background="{StaticResource IrisBackgroundBrush}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="100*" MaxWidth="680" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="1" Padding="32,48" Spacing="28" VerticalAlignment="Center">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="StepText" Style="{StaticResource IrisEyebrowTextStyle}" />
+                        <TextBlock x:Name="TitleText" Style="{StaticResource IrisPageTitleTextStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="DescriptionText" Style="{StaticResource IrisBodySecondaryTextStyle}" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <controls:ThemePicker x:Name="ThemeStep" />
+
+                    <StackPanel x:Name="VideosStep" Orientation="Horizontal" Spacing="16" Visibility="Collapsed">
+                        <Button Style="{StaticResource IrisGhostButtonStyle}" Click="AddFolder_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE8F4;" FontSize="15" />
+                                <TextBlock Text="Add folder" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock x:Name="FoldersText" Style="{StaticResource IrisBodySecondaryTextStyle}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="ServerStep" Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
+                        <Button Style="{StaticResource IrisGhostButtonStyle}" Tag="Jellyfin" Click="Connect_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE774;" FontSize="15" />
+                                <TextBlock Text="Jellyfin" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource IrisGhostButtonStyle}" Tag="WebDav" Click="Connect_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE8B7;" FontSize="15" />
+                                <TextBlock Text="WebDAV" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <Grid ColumnSpacing="10">
+                        <Button x:Name="SkipButton" Content="Skip" Style="{StaticResource IrisCtaQuietButtonStyle}" Click="Skip_Click" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+                            <Button x:Name="BackButton" Content="Back" Style="{StaticResource IrisOutlineButtonStyle}" Click="Back_Click" />
+                            <Button x:Name="NextButton" Style="{StaticResource IrisPrimaryButtonStyle}" Click="Next_Click" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

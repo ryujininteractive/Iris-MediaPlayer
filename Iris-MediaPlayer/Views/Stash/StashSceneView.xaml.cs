@@ -36,6 +36,12 @@ public sealed partial class StashSceneView : UserControl
     /// <summary>A performer, studio or tag was clicked: show its scenes.</summary>
     public event EventHandler<StashScope>? ScopeRequested;
 
+    /// <summary>The scene shown was deleted from Stash.</summary>
+    public event EventHandler? Deleted;
+
+    /// <summary>The right-click menu, for its collections list.</summary>
+    public VideoMenu? Menu { get; set; }
+
     public string? Title => _scene?.Name;
 
     public async Task ShowAsync(StashClient client, StashItem scene, bool quiet = false)
@@ -179,6 +185,41 @@ public sealed partial class StashSceneView : UserControl
     private void Play_Click(object sender, RoutedEventArgs e) => Play(null);
 
     private void StartOver_Click(object sender, RoutedEventArgs e) => Play(0);
+
+    private void Collection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _scene is null)
+            return;
+        StashUi.LoadCardImages(_client, [_scene]);
+        Menu?.ShowCollections(CollectionButton, StashUi.ToMediaItem(_client, _scene));
+    }
+
+    private async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is not { } client || _scene is not { } scene)
+            return;
+        var alsoFile = new CheckBox { Content = "Also delete the video file from the server" };
+        if (!await Dialogs.ConfirmAsync(XamlRoot, "Delete from Stash?",
+                $"“{scene.Name}” is removed from Stash with its details and markers. This can’t be undone.", "Delete", alsoFile))
+            return;
+
+        DeleteButton.IsEnabled = false;
+        try
+        {
+            await client.DeleteSceneAsync(scene.Id, alsoFile.IsChecked == true);
+            Menu?.ForgetDeleted(StashUi.Key(client, scene));
+            if (ReferenceEquals(_scene, scene))
+                Deleted?.Invoke(this, EventArgs.Empty);
+        }
+        catch (StashException exception)
+        {
+            await Dialogs.ShowMessageAsync(XamlRoot, "Couldn’t delete it", exception.Message);
+        }
+        finally
+        {
+            DeleteButton.IsEnabled = true;
+        }
+    }
 
     private void Marker_Click(object sender, RoutedEventArgs e)
     {

@@ -54,10 +54,23 @@
                                         SelectionChanged="Tabs_SelectionChanged" AutomationProperties.Name="Jellyfin sections" />
                 </Border>
 
-                <Button Grid.Column="2" HorizontalAlignment="Right" Style="{StaticResource IrisGlassPillButtonStyle}" Width="38" Padding="0"
-                        Click="Refresh_Click" ToolTipService.ToolTip="Load again from the server" AutomationProperties.Name="Refresh">
-                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                </Button>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                    <Button x:Name="SearchButton" Style="{StaticResource IrisGlassPillButtonStyle}" Width="38" Padding="0"
+                            ToolTipService.ToolTip="Search this server (Ctrl+F)" AutomationProperties.Name="Search this server">
+                        <FontIcon Glyph="&#xE721;" FontSize="14" />
+                        <Button.Flyout>
+                            <Flyout x:Name="SearchFlyout" Placement="BottomEdgeAlignedRight" Opened="SearchFlyout_Opened">
+                                <TextBox x:Name="SearchBox" Width="320" PlaceholderText="Search films, shows and episodes" CornerRadius="10"
+                                         IsSpellCheckEnabled="False" TextChanged="SearchBox_TextChanged" KeyDown="SearchBox_KeyDown"
+                                         AutomationProperties.Name="Search this server" />
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                    <Button Style="{StaticResource IrisGlassPillButtonStyle}" Width="38" Padding="0"
+                            Click="Refresh_Click" ToolTipService.ToolTip="Load again from the server" AutomationProperties.Name="Refresh">
+                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                    </Button>
+                </StackPanel>
             </Grid>
 
             <controls:EmptyState x:Name="BrowseMessage" Visibility="Collapsed" Margin="0,120,0,80" ActionClick="BrowseMessage_ActionClick" />

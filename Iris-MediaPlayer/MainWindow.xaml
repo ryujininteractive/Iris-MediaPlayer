@@ -34,6 +34,7 @@
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="SearchAccelerator_Invoked" />
             <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="SearchAccelerator_Invoked" />
             <KeyboardAccelerator Key="O" Modifiers="Control" Invoked="OpenAccelerator_Invoked" />
+            <KeyboardAccelerator Key="L" Modifiers="Control" Invoked="LinkAccelerator_Invoked" />
         </Grid.KeyboardAccelerators>
 
         <!-- Title bar (draggable; the caption buttons are drawn by Windows on the right) -->
@@ -109,7 +110,7 @@
                     </Grid.ColumnDefinitions>
                     <Grid x:Name="SearchHost" Grid.Column="1" Width="440">
                         <AutoSuggestBox x:Name="SearchBox"
-                                        PlaceholderText="Search videos, folders and collections"
+                                        PlaceholderText="Search your videos and servers"
                                         TextMemberPath="Title"
                                         CornerRadius="21"
                                         TextChanged="SearchBox_TextChanged"
@@ -156,14 +157,22 @@
                                        Foreground="{StaticResource IrisTextTertiaryBrush}" />
                         </Border>
                     </Grid>
-                    <Button Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Top"
-                            Style="{StaticResource IrisGhostButtonStyle}" Height="40" Padding="16,0" FontSize="14"
-                            Click="OpenVideo_Click" ToolTipService.ToolTip="Play a video file without adding it to your library (Ctrl+O)">
-                        <StackPanel Orientation="Horizontal" Spacing="10">
-                            <FontIcon Glyph="&#xE8E5;" FontSize="15" />
-                            <TextBlock Text="Open file" />
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Spacing="8">
+                        <Button Style="{StaticResource IrisGhostButtonStyle}" Height="40" Padding="16,0" FontSize="14"
+                                AutomationProperties.Name="Play link" Click="PlayLink_Click" ToolTipService.ToolTip="Play a video from the web (Ctrl+L)">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE71B;" FontSize="15" />
+                                <TextBlock Text="Play link" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource IrisGhostButtonStyle}" Height="40" Padding="16,0" FontSize="14"
+                                AutomationProperties.Name="Open file" Click="OpenVideo_Click" ToolTipService.ToolTip="Play a video file without adding it to your library (Ctrl+O)">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE8E5;" FontSize="15" />
+                                <TextBlock Text="Open file" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <!-- Shown once a new version has downloaded; the player covers it while a video plays. -->

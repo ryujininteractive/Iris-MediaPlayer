@@ -15,6 +15,8 @@ namespace Iris_MediaPlayer.Services;
 [JsonSerializable(typeof(Dictionary<string, PlaybackProgressEntry>))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(Dictionary<string, TrackChoice>))]
+[JsonSerializable(typeof(Dictionary<string, RemoteEntry>))]
+[JsonSerializable(typeof(List<SavedServer>))]
 internal sealed partial class IrisJsonContext : JsonSerializerContext
 {
 }

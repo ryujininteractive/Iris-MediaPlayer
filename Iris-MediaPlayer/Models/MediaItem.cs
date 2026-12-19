@@ -15,10 +15,22 @@ public sealed record MediaItem(
     public string LibraryRootPath { get; init; } = FolderPath;
 
     /// <summary>
-    /// For videos streamed from a Jellyfin server: the address mpv plays. Null for local files.
-    /// Streamed videos use a "jellyfin://server/item" <see cref="FilePath"/> as their key.
+    /// For links and server videos: the address mpv plays. Null for local files. They use the link or
+    /// a "jellyfin://server/item" style <see cref="FilePath"/> as their key.
     /// </summary>
     public string? StreamUrl { get; init; }
+
+    /// <summary>Headers mpv sends with <see cref="StreamUrl"/> ("Name: value"), such as a WebDAV sign-in. Never saved.</summary>
+    public IReadOnlyList<string> HttpHeaders { get; init; } = [];
+
+    /// <summary>Subtitle files to load with a streamed video.</summary>
+    public IReadOnlyList<string> SubtitleUrls { get; init; } = [];
+
+    /// <summary>
+    /// For saved links and server videos: gets the version to play, with an address that works now.
+    /// Null once that's done, and for local files.
+    /// </summary>
+    public System.Func<System.Threading.Tasks.Task<MediaItem>>? Open { get; init; }
 
     /// <summary>Where the server says playback stopped last time, in seconds (streamed videos only).</summary>
     public double ServerResumeSeconds { get; init; }
@@ -32,11 +44,14 @@ public sealed record MediaItem(
     /// <summary>Start here whatever the resume setting says (a Stash marker, for example).</summary>
     public double? StartAtSeconds { get; init; }
 
+    /// <summary>Named moments the server knows (Stash markers), shown as chapters when the file has none.</summary>
+    public IReadOnlyList<(double Time, string? Title)> ServerChapters { get; init; } = [];
+
     /// <summary>For server videos: reports playback back to the server (resume point, watched).</summary>
     public IRemotePlayback? Remote { get; init; }
 
-    /// <summary>True for videos streamed from a server rather than files on this PC.</summary>
-    public bool IsRemote => StreamUrl is not null;
+    /// <summary>True for links and server videos rather than files on this PC.</summary>
+    public bool IsRemote => StreamUrl is not null || Open is not null;
     public string FileFormat => FileExtension.TrimStart('.').ToUpperInvariant();
     public string Subtitle => $"{FolderName}  ·  {FileFormat}  ·  {LastModified:d}";
 

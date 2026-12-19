@@ -20,7 +20,7 @@ internal static class AppStorage
 
     // The package family of the old MSIX builds; their data is copied over once (see MigrateFromMsix).
     private const string MsixPackageFamilyName = "bf315f38-a664-47e1-967d-769e61d05e48_egdw50hcq0var";
-    private static readonly string[] MigratedFiles = ["media-collections.json", "playback-progress.json"];
+    private static readonly string[] MigratedFiles = ["media-collections.json", "playback-progress.json", RemoteMedia.FileName];
 
     private static readonly object Gate = new();
     private static Dictionary<string, string> _settings = new(StringComparer.Ordinal);

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace Iris_MediaPlayer.Services;
 
@@ -35,6 +37,15 @@ internal static class AppSettings
     private const string HideRecentlyPlayedKey = "HideRecentlyPlayed";
     private const string WatchFoldersKey = "WatchLibraryFolders";
     private const string AutoUpdateKey = "AutoUpdate";
+    private const string StashEnabledKey = "StashEnabled";
+    private const string HideRecentlyAddedKey = "HideRecentlyAdded";
+    private const string HomeRowsKey = "HomeRows";
+    private const string HomePageKey = "HomePage";
+    private const string JellyfinOnHomeKey = "JellyfinOnHome";
+    private const string StashOnHomeKey = "StashOnHome";
+    private const string FirstRunDoneKey = "FirstRunDone";
+
+    private static readonly string[] DefaultHomeRows = ["Continue", "Added", "Recent"];
 
     /// <summary>Raised on the thread that changed a setting (the UI thread for the Settings page).</summary>
     public static event Action? Changed;
@@ -53,6 +64,52 @@ internal static class AppSettings
         set => Set(HideRecentlyPlayedKey, value);
     }
 
+    /// <summary>Hides the Recently added row on Home and its slides.</summary>
+    public static bool HideRecentlyAdded
+    {
+        get => AppStorage.GetBool(HideRecentlyAddedKey) ?? false;
+        set => Set(HideRecentlyAddedKey, value);
+    }
+
+    /// <summary>Home's rows from top to bottom: "Continue", "Added" and "Recent", always all three.</summary>
+    public static IReadOnlyList<string> HomeRows
+    {
+        get => (AppStorage.GetString(HomeRowsKey) ?? string.Empty).Split(',').Intersect(DefaultHomeRows).Union(DefaultHomeRows).ToList();
+        set
+        {
+            AppStorage.SetString(HomeRowsKey, string.Join(',', value));
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>What Home opens: empty for Iris's own Home, "server:" and a saved server's id, or "folder:" and a library folder.</summary>
+    public static string HomePage
+    {
+        get => AppStorage.GetString(HomePageKey) ?? string.Empty;
+        set => AppStorage.SetString(HomePageKey, value);
+    }
+
+    /// <summary>Mixes videos from Jellyfin into Home's rows.</summary>
+    public static bool JellyfinOnHome
+    {
+        get => AppStorage.GetBool(JellyfinOnHomeKey) ?? true;
+        set => Set(JellyfinOnHomeKey, value);
+    }
+
+    /// <summary>The same for Stash; off until asked for, since anyone at the PC sees Home.</summary>
+    public static bool StashOnHome
+    {
+        get => AppStorage.GetBool(StashOnHomeKey) ?? false;
+        set => Set(StashOnHomeKey, value);
+    }
+
+    /// <summary>The first-run steps were finished or skipped, or this person already used Iris.</summary>
+    public static bool FirstRunDone
+    {
+        get => AppStorage.GetBool(FirstRunDoneKey) ?? false;
+        set => AppStorage.SetBool(FirstRunDoneKey, value);
+    }
+
     /// <summary>Rescans library folders on their own when files are added, removed or renamed.</summary>
     public static bool WatchFolders
     {
@@ -65,6 +122,16 @@ internal static class AppSettings
     {
         get => AppStorage.GetBool(AutoUpdateKey) ?? true;
         set => Set(AutoUpdateKey, value);
+    }
+
+    /// <summary>
+    /// Shows Stash among the servers. Off until someone turns it on and confirms they're 18 or older;
+    /// turning it off hides saved Stash servers without forgetting them.
+    /// </summary>
+    public static bool StashEnabled
+    {
+        get => AppStorage.GetBool(StashEnabledKey) ?? false;
+        set => Set(StashEnabledKey, value);
     }
 
     private static void Set(string key, bool value)

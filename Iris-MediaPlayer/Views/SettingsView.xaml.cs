@@ -1,12 +1,13 @@
 using Iris_MediaPlayer.Services;
 using Iris_MediaPlayer.Services.Jellyfin;
-using Iris_MediaPlayer.Services.Stash;
+using Iris_MediaPlayer.Views.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -33,6 +34,8 @@ public sealed partial class SettingsView : UserControl
     private TextBlock _updateStatus = new();
     private Button _restartButton = new();
     private StackPanel _jellyfinRows = new();
+    private StackPanel _homeRows = new();
+    private string? _homeChoices;
     private bool _isBuilt;
 
     public SettingsView()
@@ -55,8 +58,12 @@ public sealed partial class SettingsView : UserControl
         _updater = updater;
         Build();
         store.LibraryChanged += RebuildFolderList;
-        JellyfinSession.Changed += () => DispatcherQueue.TryEnqueue(RebuildJellyfinRows);
-        StashSession.Changed += () => DispatcherQueue.TryEnqueue(RebuildJellyfinRows);
+        store.LibraryChanged += RebuildHomeRows;
+        MediaServers.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            RebuildServerRows();
+            RebuildHomeRows();
+        });
     }
 
     // ---------- Page ----------
@@ -69,7 +76,7 @@ public sealed partial class SettingsView : UserControl
 
         BeginSection("Appearance");
         AddRow("Theme", "Changes straight away.", null);
-        _currentGroup!.Children.Add(ThemePicker());
+        _currentGroup!.Children.Add(new ThemePicker { Margin = new Thickness(20, 0, 20, 14) });
 
         BeginSection("Library");
         AddFolderRow();
@@ -84,13 +91,12 @@ public sealed partial class SettingsView : UserControl
         BeginSection("Media servers");
         _jellyfinRows = new StackPanel();
         _currentGroup!.Children.Add(_jellyfinRows);
-        RebuildJellyfinRows();
+        RebuildServerRows();
 
         BeginSection("Home");
-        AddRow("Hide Continue watching", "Remove the row and its slides from Home. Iris still remembers where you stopped.",
-            Toggle(AppSettings.HideContinueWatching, on => AppSettings.HideContinueWatching = on));
-        AddRow("Hide Recently played", "Remove the row and its slides from Home, so what you've watched doesn't show.",
-            Toggle(AppSettings.HideRecentlyPlayed, on => AppSettings.HideRecentlyPlayed = on));
+        _homeRows = new StackPanel();
+        _currentGroup!.Children.Add(_homeRows);
+        RebuildHomeRows();
 
         BeginSection("Playback");
         AddRow("Autoplay next video", "Start the next video in the folder when one ends.",
@@ -163,17 +169,146 @@ public sealed partial class SettingsView : UserControl
             await Launcher.LaunchFolderPathAsync(AppStorage.DataFolder)));
         AddRow("Clear thumbnail cache", "Throws away the thumbnails and backdrops Iris is holding and makes them again.",
             ClearCacheControl());
-        AddRow("Reset library", "Forget your folders, collections, Recently played and Continue watching. Your videos stay where they are.",
+        AddRow("Reset library", "Forget your folders, collections, recent links, Recently played and Continue watching. Your videos stay where they are.",
             ButtonControl("Reset library…", false, async button => await ResetLibraryAsync(button)));
 
         BeginSection("About");
         AddRow("Iris", $"Version {VersionLabel} · by Ryujin Interactive", ButtonControl("Visit the website", false, async _ =>
             await Launcher.LaunchUriAsync(new Uri(SiteUrl))));
         AddRow("Credits", "Playback by mpv, the open-source media player."
-                          + (Installation.IsPackaged ? " " : " Installer and updates by Velopack. ")
-                          + "Full licenses are in THIRD-PARTY-NOTICES.md next to Iris.", null);
+                          + (Installation.IsPackaged ? "" : " Installer and updates by Velopack."), null);
+        AddRow("Licences", "Iris is free software under the GPL. It’s built with other people’s work, under their own licences.",
+            new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    ButtonControl("Iris", false, _ => ShowLicenceAsync("Iris licence", "LICENSE.txt")),
+                    ButtonControl("Other software", false, _ => ShowLicenceAsync("Other software in Iris", "THIRD-PARTY-NOTICES.md"))
+                }
+            });
 
         RebuildFolderList();
+    }
+
+    /// <summary>Shows a licence file that comes with Iris.</summary>
+    private async Task ShowLicenceAsync(string title, string fileName)
+    {
+        string text;
+        try
+        {
+            text = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, fileName));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            text = $"{fileName} is missing from Iris’s folder.";
+        }
+        var dialog = Dialogs.Create(XamlRoot, title, new ScrollViewer
+        {
+            MaxHeight = 460,
+            Padding = new Thickness(0, 0, 16, 0),
+            Content = new TextBlock
+            {
+                Text = text,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                FontSize = 13,
+                Foreground = (Brush)Application.Current.Resources["IrisTextSecondaryBrush"]
+            }
+        });
+        dialog.CloseButtonText = "Close";
+        await Dialogs.TryShowAsync(dialog);
+    }
+
+    // ---------- Home ----------
+
+    /// <summary>What Home opens, its rows in order, and which servers it shows. Rebuilt when the servers or folders to pick from change.</summary>
+    private void RebuildHomeRows()
+    {
+        if (_store is null)
+            return;
+        List<(string Label, string Value)> pages =
+        [
+            ("Iris Home", string.Empty),
+            .. MediaServers.All.Select(server => (server.Label, "server:" + server.Id)),
+            .. _store.FolderPaths.Select(path => (PathUtils.GetFolderName(path) is { Length: > 0 } name ? name : path, "folder:" + path))
+        ];
+        var choices = string.Join('\n', pages) + AppSettings.StashEnabled;
+        if (choices == _homeChoices)
+            return;
+        _homeChoices = choices;
+
+        var group = _currentGroup;
+        _currentGroup = _homeRows;
+        _homeRows.Children.Clear();
+
+        AddRow("Open on Home", "What you see when Iris starts and when you click Home: Iris’s own page, one server or one folder.",
+            Choice(pages, AppSettings.HomePage, value => AppSettings.HomePage = value));
+        var first = _homeRows.Children.Count;
+        foreach (var row in AppSettings.HomeRows)
+        {
+            var (label, caption, isShown, show) = row switch
+            {
+                "Continue" => ("Continue watching", "Videos you stopped part-way. Iris remembers your place even when this is off.",
+                    !AppSettings.HideContinueWatching, (Action<bool>)(on => AppSettings.HideContinueWatching = !on)),
+                "Added" => ("Recently added", "The newest videos.",
+                    !AppSettings.HideRecentlyAdded, on => AppSettings.HideRecentlyAdded = !on),
+                _ => ("Recently played", "The videos you opened last.",
+                    !AppSettings.HideRecentlyPlayed, on => AppSettings.HideRecentlyPlayed = !on)
+            };
+            AddRow(label, caption, new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { MoveButton(row, label, -1), MoveButton(row, label, 1), Toggle(isShown, show) }
+            });
+        }
+        UpdateMoveButtons();
+
+        AddRow("Jellyfin videos on Home", "Mix videos from your Jellyfin servers into Continue watching and Recently added.",
+            Toggle(AppSettings.JellyfinOnHome, on => AppSettings.JellyfinOnHome = on));
+        if (AppSettings.StashEnabled)
+        {
+            AddRow("Stash videos on Home", "The same for Stash. Anyone who opens Iris on this PC sees them.",
+                Toggle(AppSettings.StashOnHome, on => AppSettings.StashOnHome = on));
+        }
+        _currentGroup = group;
+
+        Button MoveButton(string row, string label, int step)
+        {
+            var button = new Button
+            {
+                Content = new FontIcon { Glyph = step < 0 ? "\uE70E" : "\uE70D", FontSize = 12 },
+                Style = (Style)Application.Current.Resources["IrisOutlineIconButtonStyle"]
+            };
+            var name = $"Move {label} {(step < 0 ? "up" : "down")}";
+            ToolTipService.SetToolTip(button, name);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
+            button.Click += (_, _) =>
+            {
+                var order = AppSettings.HomeRows.ToList();
+                var from = order.IndexOf(row);
+                var to = from + step;
+                if (to < 0 || to >= order.Count)
+                    return;
+                (order[from], order[to]) = (order[to], order[from]);
+                AppSettings.HomeRows = order;
+                _homeRows.Children.Move((uint)(first + from), (uint)(first + to));
+                UpdateMoveButtons();
+            };
+            return button;
+        }
+
+        void UpdateMoveButtons()
+        {
+            for (var index = 0; index < AppSettings.HomeRows.Count; index++)
+            {
+                var controls = (StackPanel)((Grid)_homeRows.Children[first + index]).Children[1];
+                ((Button)controls.Children[0]).IsEnabled = index > 0;
+                ((Button)controls.Children[1]).IsEnabled = index < AppSettings.HomeRows.Count - 1;
+            }
+        }
     }
 
     // ---------- Library ----------
@@ -190,50 +325,98 @@ public sealed partial class SettingsView : UserControl
         _currentGroup!.Children.Add(_folderList);
     }
 
-    /// <summary>The server and account rows, or a "Connect" row when not signed in.</summary>
-    private void RebuildJellyfinRows()
+    /// <summary>A row per saved server and user, a row to add each kind, and the Stash switch.</summary>
+    private void RebuildServerRows()
     {
         var group = _currentGroup;
         _currentGroup = _jellyfinRows;
         _jellyfinRows.Children.Clear();
         try
         {
-            if (!JellyfinSession.IsSignedIn)
+            var servers = MediaServers.All;
+            foreach (var server in servers)
             {
-                AddRow("Jellyfin", "Not connected. Stream films and shows from your Jellyfin server.",
-                    ButtonControl("Connect", true, _ => OpenServer(MediaServerKind.Jellyfin)));
-            }
-            else
-            {
-                AddRow($"Jellyfin · {JellyfinSession.ServerName ?? "Jellyfin"}", $"{JellyfinSession.Address} · signed in as {JellyfinSession.UserName}",
-                    ButtonControl("Sign out", false, async button =>
+                var isJellyfin = server.Kind == MediaServerKind.Jellyfin;
+                AddRow($"{MediaServers.KindName(server.Kind)} · {server.Name}",
+                    string.IsNullOrEmpty(server.UserName) ? server.Address : $"{server.Address} · signed in as {server.UserName}",
+                    ButtonControl(isJellyfin ? "Sign out" : "Disconnect", false, async button =>
                     {
                         button.IsEnabled = false;
-                        await JellyfinSession.SignOutAsync();
+                        if (isJellyfin)
+                            await JellyfinSession.SignOutAsync(server);
+                        else
+                            MediaServers.Remove(server);
                     }));
             }
 
-            if (!StashSession.IsConnected)
-            {
-                AddRow("Stash", "Not connected. Browse and play your Stash library.",
-                    ButtonControl("Connect", true, _ => OpenServer(MediaServerKind.Stash)));
-            }
-            else
-            {
-                AddRow($"Stash · {StashSession.ServerName}", StashSession.Address,
-                    ButtonControl("Disconnect", false, _ =>
-                    {
-                        StashSession.Disconnect();
-                        return Task.CompletedTask;
-                    }));
-            }
-
+            AddServerRow(MediaServerKind.Jellyfin, "Stream films and shows from your Jellyfin server.");
+            AddServerRow(MediaServerKind.WebDav, "Play videos from a NAS or cloud folder.");
+            if (AppSettings.StashEnabled)
+                AddServerRow(MediaServerKind.Stash, "Browse and play your Stash library.");
             AddRow("Plex", "Coming in a later version.", null);
+            AddRow("Show Stash", "For adults (18+). Turning it off hides Stash everywhere in Iris and keeps your servers for later.", StashToggle());
+
+            void AddServerRow(MediaServerKind kind, string caption)
+            {
+                var connected = servers.Any(server => server.Kind == kind);
+                AddRow(connected ? $"Add another {MediaServers.KindName(kind)} server" : MediaServers.KindName(kind), caption,
+                    ButtonControl("Connect", !connected, _ => OpenServer(kind)));
+            }
         }
         finally
         {
             _currentGroup = group;
         }
+    }
+
+    /// <summary>Turning Stash on asks for an age check first; cancelling leaves it off.</summary>
+    private ToggleSwitch StashToggle()
+    {
+        var toggle = new ToggleSwitch { IsOn = AppSettings.StashEnabled, MinWidth = 0, OnContent = "", OffContent = "" };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn == AppSettings.StashEnabled)
+                return;
+            if (toggle.IsOn && !await ConfirmStashAsync())
+            {
+                toggle.IsOn = false;
+                return;
+            }
+            AppSettings.StashEnabled = toggle.IsOn;
+            MediaServers.NotifyStashSwitched();
+        };
+        return toggle;
+    }
+
+    private async Task<bool> ConfirmStashAsync()
+    {
+        var confirm = new CheckBox
+        {
+            Content = new TextBlock { Text = "I confirm that I am 18 or older and responsible for any server I add.", TextWrapping = TextWrapping.Wrap }
+        };
+        var content = new StackPanel { Spacing = 14, MaxWidth = 460 };
+        content.Children.Add(new TextBlock
+        {
+            Text = "Stash servers are intended for adults (18+) and are commonly used for mature self-hosted media libraries.",
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = "Iris is a media player only and does not host, provide, or promote any Stash content. "
+                   + "You are solely responsible for any server address and media you choose to connect.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["IrisTextSecondaryBrush"]
+        });
+        content.Children.Add(confirm);
+
+        var dialog = Dialogs.Create(XamlRoot, "Show Stash?", content);
+        dialog.PrimaryButtonText = "Show Stash";
+        dialog.CloseButtonText = "Cancel";
+        dialog.DefaultButton = ContentDialogButton.Close;
+        dialog.IsPrimaryButtonEnabled = false;
+        confirm.Checked += (_, _) => dialog.IsPrimaryButtonEnabled = true;
+        confirm.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
+        return await Dialogs.TryShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
     /// <summary>Opens the media-servers section on the connect screen for <paramref name="kind"/>.</summary>
@@ -400,7 +583,7 @@ public sealed partial class SettingsView : UserControl
             Title = "Reset library?",
             Content = new TextBlock
             {
-                Text = "Iris forgets your library folders, collections, Recently played and Continue watching. "
+                Text = "Iris forgets your library folders, collections, recent links, Recently played and Continue watching. "
                        + "Your videos are not deleted, and your settings are kept.",
                 TextWrapping = TextWrapping.Wrap
             },
@@ -483,77 +666,6 @@ public sealed partial class SettingsView : UserControl
             row.Children.Add(element);
         }
         _currentGroup!.Children.Add(row);
-    }
-
-    /// <summary>A card per theme, each painted in its own colours; the chosen one has an accent ring.</summary>
-    private UIElement ThemePicker()
-    {
-        var grid = new Grid { ColumnSpacing = 12, Padding = new Thickness(20, 0, 20, 14) };
-        var cards = new List<(Button Button, IrisTheme Theme)>();
-
-        void ShowSelection()
-        {
-            foreach (var (button, theme) in cards)
-            {
-                var isCurrent = theme == Themes.Current;
-                button.BorderBrush = isCurrent
-                    ? (Brush)Application.Current.Resources["IrisAccentBrush"]
-                    : (Brush)Application.Current.Resources["IrisStrokeBrush"];
-                button.BorderThickness = new Thickness(isCurrent ? 2 : 1);
-            }
-        }
-
-        foreach (var theme in Themes.All)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            // A tiny Iris window: the background, a card with a title line and an accent button.
-            var preview = new Grid
-            {
-                Height = 78,
-                CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(theme.Background),
-                Padding = new Thickness(10)
-            };
-            var card = new StackPanel
-            {
-                Spacing = 6,
-                Padding = new Thickness(10),
-                CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(theme.Surface)
-            };
-            card.Children.Add(new Border { Height = 6, Width = 56, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(theme.Text) });
-            card.Children.Add(new Border { Height = 5, Width = 38, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(theme.TextTertiary) });
-            card.Children.Add(new Border { Height = 12, Width = 34, CornerRadius = new CornerRadius(6), HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(theme.Accent) });
-            preview.Children.Add(card);
-
-            var content = new StackPanel { Spacing = 8 };
-            content.Children.Add(preview);
-            content.Children.Add(new TextBlock { Text = theme.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 0) });
-
-            var button = new Button
-            {
-                Content = content,
-                Padding = new Thickness(6, 6, 6, 8),
-                CornerRadius = new CornerRadius(14),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-            };
-            ToolTipService.SetToolTip(button, theme.Description);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{theme.Name} theme");
-            button.Click += (_, _) =>
-            {
-                Themes.Apply(theme);
-                ShowSelection();
-            };
-            Grid.SetColumn(button, grid.ColumnDefinitions.Count - 1);
-            grid.Children.Add(button);
-            cards.Add((button, theme));
-        }
-
-        ShowSelection();
-        return grid;
     }
 
     private static UIElement Padded(UIElement child)

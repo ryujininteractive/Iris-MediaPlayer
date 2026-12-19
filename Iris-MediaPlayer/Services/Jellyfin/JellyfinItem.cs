@@ -32,6 +32,9 @@ public sealed class JellyfinItem : Iris_MediaPlayer.Models.IMediaCardItem
     public string? Container { get; init; }
     public DateTime DateCreated { get; init; }
     public DateTime? PremiereDate { get; init; }
+    public DateTime? LastPlayed { get; init; }
+    /// <summary>The server lets this user delete it.</summary>
+    public bool CanDelete { get; init; }
     public string? Overview { get; init; }
     public string? Tagline { get; init; }
     public IReadOnlyList<string> Genres { get; init; } = [];

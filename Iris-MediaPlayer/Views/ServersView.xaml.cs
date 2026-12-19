@@ -1,5 +1,7 @@
 using Iris_MediaPlayer.Models;
 using Iris_MediaPlayer.Services;
+using Iris_MediaPlayer.Services.Jellyfin;
+using Iris_MediaPlayer.Services.Stash;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System;
@@ -8,7 +10,7 @@ namespace Iris_MediaPlayer.Views;
 
 /// <summary>
 /// The media-servers section of the rail. Shows the server in front (<see cref="MediaServers.Active"/>):
-/// Jellyfin or Stash, each with its own pages and server menu. With nothing connected, or while
+/// Jellyfin, Stash or WebDAV, each with its own pages and server menu. With nothing connected, or while
 /// adding a server from the menu, it shows that server's connect screen (or a chooser).
 /// </summary>
 public sealed partial class ServersView : UserControl
@@ -22,15 +24,64 @@ public sealed partial class ServersView : UserControl
         InitializeComponent();
         JellyfinPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
         StashPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
-        MediaServers.Changed += () => DispatcherQueue.TryEnqueue(Update);
-        MediaServers.AddRequested += kind => DispatcherQueue.TryEnqueue(() =>
+        WebDavPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
+        // A server was added, removed or picked: whatever was being added is done with.
+        MediaServers.Changed += () => DispatcherQueue.TryEnqueue(EndAdding);
+        MediaServers.AddRequested += (kind, address) => DispatcherQueue.TryEnqueue(() =>
         {
-            // None cancels adding.
-            _adding = kind == MediaServerKind.None ? null : kind;
+            if (kind == MediaServerKind.None)
+            {
+                EndAdding();
+                return;
+            }
+            _adding = kind;
             Update();
-            if (_adding == MediaServerKind.Stash)
-                StashPage.ShowConnect();
+            switch (kind)
+            {
+                case MediaServerKind.Jellyfin:
+                    JellyfinPage.ShowConnect(address);
+                    break;
+                case MediaServerKind.Stash:
+                    StashPage.ShowConnect();
+                    break;
+                case MediaServerKind.WebDav:
+                    WebDavPage.ShowConnect();
+                    break;
+            }
         });
+    }
+
+    internal void Initialize(LibraryStore store)
+    {
+        var menu = new VideoMenu(store, this);
+        menu.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
+        JellyfinPage.Menu = StashPage.Menu = WebDavPage.Menu = menu;
+    }
+
+    /// <summary>Puts a server in front and opens one of its titles.</summary>
+    internal void OpenItem(SavedServer server, object item)
+    {
+        MediaServers.Active = server;
+        if (item is JellyfinItem title)
+            JellyfinPage.OpenItem(title);
+        else if (item is StashItem scene)
+            StashPage.OpenItem(scene);
+    }
+
+    /// <summary>Ctrl+F: the search of the server in front, where it has its own.</summary>
+    public void FocusSearch()
+    {
+        if (JellyfinPage.Visibility == Visibility.Visible)
+            JellyfinPage.FocusSearch();
+    }
+
+    private void EndAdding()
+    {
+        _adding = null;
+        JellyfinPage.EndConnect();
+        StashPage.EndConnect();
+        WebDavPage.EndConnect();
+        Update();
     }
 
     public event EventHandler<PlayRequest>? PlayRequested;
@@ -58,39 +109,25 @@ public sealed partial class ServersView : UserControl
 
     private void Update()
     {
-        // A server added from the menu is now connected: put it in front.
-        if (_adding is { } added && MediaServers.IsConnected(added))
-        {
-            _adding = null;
-            if (MediaServers.Active != added)
-            {
-                MediaServers.Active = added;
-                return;
-            }
-        }
-
-        var kind = _adding ?? MediaServers.Active;
+        var kind = _adding ?? MediaServers.Active?.Kind ?? MediaServerKind.None;
         JellyfinPage.Visibility = kind == MediaServerKind.Jellyfin ? Visibility.Visible : Visibility.Collapsed;
         StashPage.Visibility = kind == MediaServerKind.Stash ? Visibility.Visible : Visibility.Collapsed;
+        WebDavPage.Visibility = kind == MediaServerKind.WebDav ? Visibility.Visible : Visibility.Collapsed;
         Chooser.Visibility = kind == MediaServerKind.None ? Visibility.Visible : Visibility.Collapsed;
+        StashCard.Visibility = AppSettings.StashEnabled ? Visibility.Visible : Visibility.Collapsed;
         if (!_isActive)
             return;
 
         if (kind == MediaServerKind.Jellyfin)
-        {
-            StashPage.Deactivate();
             JellyfinPage.Activate();
-        }
-        else if (kind == MediaServerKind.Stash)
-        {
-            JellyfinPage.Deactivate();
-            StashPage.Activate();
-        }
         else
-        {
             JellyfinPage.Deactivate();
+        if (kind == MediaServerKind.Stash)
+            StashPage.Activate();
+        else
             StashPage.Deactivate();
-        }
+        if (kind == MediaServerKind.WebDav)
+            WebDavPage.Activate();
     }
 
     private void AddServer_Click(object sender, RoutedEventArgs e)

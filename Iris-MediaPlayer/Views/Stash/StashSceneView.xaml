@@ -83,6 +83,14 @@
                                     <TextBlock Text="Start over" />
                                 </StackPanel>
                             </Button>
+                            <Button x:Name="CollectionButton" Style="{StaticResource IrisRoundGhostButtonStyle}" Click="Collection_Click"
+                                    ToolTipService.ToolTip="Add to a collection" AutomationProperties.Name="Add to a collection">
+                                <FontIcon Glyph="&#xE710;" FontSize="16" />
+                            </Button>
+                            <Button x:Name="DeleteButton" Style="{StaticResource IrisRoundGhostButtonStyle}" Click="Delete_Click"
+                                    ToolTipService.ToolTip="Delete from Stash" AutomationProperties.Name="Delete from Stash">
+                                <FontIcon Glyph="&#xE74D;" FontSize="16" />
+                            </Button>
                         </StackPanel>
                         <StackPanel x:Name="ProgressPanel" Orientation="Horizontal" Spacing="12">
                             <Grid Width="300" Height="4" CornerRadius="2" VerticalAlignment="Center" Background="#29FFFFFF">

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -24,6 +25,7 @@ public sealed class SeekPreviewer : IDisposable
     private static readonly TimeSpan SeekTimeout = TimeSpan.FromSeconds(5);
 
     private readonly string _source;
+    private readonly IReadOnlyList<string> _headers;
     private readonly int _pictureWidth;
     private readonly double _bucketSeconds;
     private readonly Action<double, byte[]> _frameReady;
@@ -37,12 +39,14 @@ public sealed class SeekPreviewer : IDisposable
     private volatile bool _disposed;
 
     /// <param name="source">The file path or stream address being played.</param>
+    /// <param name="headers">The "Name: value" lines the address needs, the same as for the player.</param>
     /// <param name="durationSeconds">Length of the video; pictures are kept per 1/300 of it.</param>
     /// <param name="pictureWidth">Width of the saved pictures in pixels.</param>
     /// <param name="frameReady">Called on a background thread with the time asked for and a JPEG.</param>
-    public SeekPreviewer(string source, double durationSeconds, int pictureWidth, Action<double, byte[]> frameReady)
+    public SeekPreviewer(string source, IReadOnlyList<string> headers, double durationSeconds, int pictureWidth, Action<double, byte[]> frameReady)
     {
         _source = source;
+        _headers = headers;
         _pictureWidth = pictureWidth / 2 * 2;
         _bucketSeconds = Math.Max(1, durationSeconds / 300);
         _frameReady = frameReady;
@@ -158,6 +162,7 @@ public sealed class SeekPreviewer : IDisposable
             MpvNative.mpv_set_option_string(handle, name, value);
 
         if (MpvNative.mpv_initialize(handle) < 0
+            || _headers.Any(header => Command(handle, "change-list", "http-header-fields", "append", header) < 0)
             || Command(handle, "loadfile", _source, "replace") < 0
             || !WaitFor(handle, FileLoadedEvent, OpenTimeout))
         {

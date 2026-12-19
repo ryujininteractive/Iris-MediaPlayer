@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Windows.UI;
+using Windows.UI.ViewManagement;
 
 namespace Iris_MediaPlayer.Services;
 
@@ -32,6 +33,12 @@ internal sealed record IrisTheme(
 internal static class Themes
 {
     private const string ThemeKey = "Theme";
+    private const string CustomHueKey = "CustomThemeHue";
+    public const string CustomId = "Custom";
+    public const string WindowsId = "Windows";
+
+    // Kept for as long as Iris runs, or Windows stops telling us about a new accent colour.
+    private static readonly UISettings WindowsSettings = new();
 
     public static readonly IrisTheme Obsidian = new(
         "Obsidian", "Obsidian", "Black glass with an indigo sheen",
@@ -69,7 +76,17 @@ internal static class Themes
         Accent: C("AEB8C4"), AccentHover: C("BAC3CD"), AccentText: C("C2CAD3"), AccentLight: C("D6DCE2"), OnAccent: C("0C0E10"),
         SystemAccent: C("9DA6B0"), SystemDark1: C("8B939D"), SystemDark2: C("767D85"), SystemDark3: C("60656C"));
 
-    public static IReadOnlyList<IrisTheme> All { get; } = [Obsidian, GoldenSheen, Mahogany, SilverSheen];
+    public static IReadOnlyList<IrisTheme> All => [Obsidian, GoldenSheen, Mahogany, SilverSheen, Custom(CustomHue), FromWindows()];
+
+    /// <summary>Every background used since Iris started, so fades painted with an older one are still recognised.</summary>
+    private static readonly HashSet<Color> Backgrounds = [Obsidian.Background];
+
+    /// <summary>Where "Your colour" sits around the colour wheel, from 0 to 1.</summary>
+    public static double CustomHue
+    {
+        get => Math.Clamp(AppStorage.GetDouble(CustomHueKey) ?? 0.55, 0, 1);
+        set => AppStorage.SetDouble(CustomHueKey, value);
+    }
 
     public static IrisTheme Current { get; private set; } = Obsidian;
 
@@ -81,11 +98,83 @@ internal static class Themes
     {
         var id = AppStorage.GetString(ThemeKey);
         Apply(All.FirstOrDefault(theme => theme.Id == id) ?? Obsidian, save: false);
+
+        var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        WindowsSettings.ColorValuesChanged += (_, _) => dispatcher.TryEnqueue(() =>
+        {
+            if (Current.Id == WindowsId && FromWindows() is var theme && theme != Current)
+                Apply(theme, save: false);
+        });
+    }
+
+    /// <summary>A theme around one hue. How strong and how light it is varies a little along the wheel, so no two spots look alike.</summary>
+    public static IrisTheme Custom(double position)
+    {
+        var wave = Math.Sin(position * 2 * Math.PI * 5);
+        var accentSaturation = Math.Clamp(0.72 + 0.16 * wave, 0.45, 0.92);
+        var accentLight = Math.Clamp(0.68 + 0.08 * Math.Cos(position * 2 * Math.PI * 3), 0.58, 0.80);
+        var surfaceSaturation = Math.Clamp(0.20 + 0.10 * ((wave + 1) / 2), 0.10, 0.34);
+        return Build(CustomId, "Your colour", "Pick any colour", position, accentSaturation, accentLight, surfaceSaturation);
+    }
+
+    /// <summary>A theme around the accent colour picked in Windows Settings, made light enough to read on black.</summary>
+    private static IrisTheme FromWindows()
+    {
+        var (hue, saturation, light) = ToHsl(WindowsSettings.GetColorValue(UIColorType.Accent));
+        saturation = Math.Min(saturation, 0.92);
+        light = Math.Clamp(light, 0.62, 0.78);
+        // Blues and purples look darker than other hues at the same lightness; dark button text needs more.
+        while (light < 0.85 && Luminance(FromHsl(hue, saturation, light)) < 0.22)
+            light += 0.01;
+        return Build(WindowsId, "Windows", "Follows your Windows accent colour", hue, saturation, light, Math.Min(saturation * 0.3, 0.24));
+    }
+
+    private static double Luminance(Color color)
+    {
+        static double Linear(byte channel) => Math.Pow(channel / 255d, 2.2);
+        return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+    }
+
+    private static IrisTheme Build(string id, string name, string description, double hue, double accent, double light, double surface)
+    {
+        Color S(double strength, double lightness) => FromHsl(hue, surface * strength, lightness);
+        Color T(double saturation, double lightness) => FromHsl(hue, Math.Min(saturation, surface), lightness);
+        Color A(double strength, double lightness) => FromHsl(hue, accent * strength, lightness);
+        return new IrisTheme(id, name, description,
+            Background: S(.70, .045), Window: S(.80, .060), Surface: S(.90, .085), SurfaceHover: S(.95, .105), Raised: S(1, .125),
+            Field: S(.95, .110), Glass: S(.90, .095), Sheet: S(.80, .070),
+            Text: T(.12, .95), TextSecondary: T(.10, .68), TextTertiary: T(.08, .57), TextMuted: T(.10, .78),
+            CaptionInactive: T(.08, .38), PlayerIcon: T(.10, .89),
+            Accent: A(1, light), AccentHover: A(.97, Math.Min(light + .05, .86)), AccentText: A(.95, Math.Min(light + .09, .88)),
+            AccentLight: A(.92, Math.Min(light + .16, .90)), OnAccent: T(.35, .06),
+            SystemAccent: A(.95, light - .06), SystemDark1: A(.90, light - .13), SystemDark2: A(.85, light - .21), SystemDark3: A(.80, .34));
+    }
+
+    private static Color FromHsl(double hue, double saturation, double lightness)
+    {
+        byte Channel(double offset)
+        {
+            var k = (offset + hue * 12) % 12;
+            var value = lightness - saturation * Math.Min(lightness, 1 - lightness) * Math.Max(-1, Math.Min(Math.Min(k - 3, 9 - k), 1));
+            return (byte)Math.Round(value * 255);
+        }
+        return Color.FromArgb(0xFF, Channel(0), Channel(8), Channel(4));
+    }
+
+    private static (double Hue, double Saturation, double Lightness) ToHsl(Color color)
+    {
+        double r = color.R / 255d, g = color.G / 255d, b = color.B / 255d;
+        double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), spread = max - min, light = (max + min) / 2;
+        if (spread == 0)
+            return (0, 0, light);
+        var hue = max == r ? (g - b) / spread : max == g ? (b - r) / spread + 2 : (r - g) / spread + 4;
+        return ((hue / 6 + 1) % 1, spread / (1 - Math.Abs(2 * light - 1)), light);
     }
 
     public static void Apply(IrisTheme theme, bool save = true)
     {
         Current = theme;
+        Backgrounds.Add(theme.Background);
         if (save)
             AppStorage.SetString(ThemeKey, theme.Id);
 
@@ -209,7 +298,7 @@ internal static class Themes
     }
 
     private static bool IsThemeBackground(Color color)
-        => All.Any(theme => theme.Background.R == color.R && theme.Background.G == color.G && theme.Background.B == color.B);
+        => Backgrounds.Contains(WithAlpha(color, 0xFF));
 
     private static void SetBrush(ResourceDictionary resources, string key, Color color)
     {

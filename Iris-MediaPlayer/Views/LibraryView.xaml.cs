@@ -460,6 +460,8 @@ public sealed partial class LibraryView : UserControl
         if (_store is null)
             return;
 
+        // Looking these up first makes the links and server videos in the collection known too.
+        var current = collection.FilePaths.Select(_store.ResolveMedia).OfType<MediaItem>().ToList();
         var availableMedia = _store.GetAllKnownMedia();
         if (availableMedia.Count == 0)
             return;
@@ -472,7 +474,7 @@ public sealed partial class LibraryView : UserControl
             MaxHeight = 440
         };
         foreach (var media in availableMedia.Where(media =>
-                     collection.FilePaths.Contains(media.FilePath, StringComparer.OrdinalIgnoreCase)))
+                     current.Any(item => string.Equals(item.FilePath, media.FilePath, StringComparison.OrdinalIgnoreCase))))
             picker.SelectedItems.Add(media);
 
         var dialog = new ContentDialog
@@ -500,7 +502,12 @@ public sealed partial class LibraryView : UserControl
         if (await dialog.ShowAsync() != ContentDialogResult.Primary)
             return;
 
-        collection.FilePaths = picker.SelectedItems.OfType<MediaItem>().Select(media => media.FilePath).ToList();
+        // Keeps the order, and anything that couldn't be listed (an unplugged drive, a server that's hidden).
+        var listed = availableMedia.Select(media => media.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selected = picker.SelectedItems.OfType<MediaItem>().Select(media => media.FilePath).ToList();
+        collection.FilePaths = collection.FilePaths
+            .Where(path => !listed.Contains(path) || selected.Contains(path, StringComparer.OrdinalIgnoreCase))
+            .Union(selected, StringComparer.OrdinalIgnoreCase).ToList();
         _store.SaveCollections();
         RefreshItems();
     }

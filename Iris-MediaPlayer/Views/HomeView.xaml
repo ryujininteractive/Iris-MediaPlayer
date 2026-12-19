@@ -14,7 +14,7 @@
         </DataTemplate>
         <DataTemplate x:Key="ContinueCardTemplate">
             <Button Style="{StaticResource IrisCardButtonStyle}" Width="272"
-                    Tag="{Binding FilePath}" Click="ContinueCard_Click" ContextRequested="ContinueCard_ContextRequested">
+                    Tag="{Binding FilePath}" Click="MediaCard_Click" ContextRequested="ContinueCard_ContextRequested">
                 <controls:MediaCard ShowTimeRemaining="True" />
             </Button>
         </DataTemplate>
@@ -114,7 +114,7 @@
                     <Grid Margin="56,0,40,0">
                         <TextBlock Text="Continue watching" Style="{StaticResource IrisSectionTitleTextStyle}" VerticalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                            <Button Style="{StaticResource IrisOutlineButtonStyle}" Height="36" Padding="14,0" FontSize="13"
+                            <Button x:Name="ClearContinueButton" Style="{StaticResource IrisOutlineButtonStyle}" Height="36" Padding="14,0" FontSize="13"
                                     FontWeight="Medium" Click="ClearContinueWatching_Click"
                                     ToolTipService.ToolTip="Remove every video from Continue watching">
                                 <StackPanel Orientation="Horizontal" Spacing="8">

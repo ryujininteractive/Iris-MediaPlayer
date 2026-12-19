@@ -58,6 +58,8 @@ public sealed class VideoMenu
         menu.Items.Add(CreateCollectionMenu(media));
         if (CurrentCollection is { } collection && _store.IsInCollection(collection, media))
             menu.Items.Add(Item($"Remove from “{collection.Name}”", "", () => _store.RemoveFromCollection(collection, media)));
+        if (media.IsRemote)
+            return menu;
         menu.Items.Add(Item("Show in File Explorer", "", () => _ = ShowInExplorerAsync(media)));
         menu.Items.Add(CreateDetailsItem(media));
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -69,6 +71,23 @@ public sealed class VideoMenu
     public MenuFlyoutSubItem CreateCollectionMenu(MediaItem media)
     {
         var submenu = new MenuFlyoutSubItem { Text = "Add to collection", Icon = new FontIcon { Glyph = "" } };
+        FillCollections(submenu.Items, media);
+        return submenu;
+    }
+
+    /// <summary>Opens just the collections list, for an "Add to collection" button.</summary>
+    public void ShowCollections(FrameworkElement target, MediaItem media)
+    {
+        var menu = new MenuFlyout();
+        FillCollections(menu.Items, media);
+        menu.ShowAt(target);
+    }
+
+    /// <summary>A server video was deleted on its server: collections forget it too.</summary>
+    internal void ForgetDeleted(string key) => _store.ForgetDeletedRemote(key);
+
+    private void FillCollections(System.Collections.Generic.IList<MenuFlyoutItemBase> items, MediaItem media)
+    {
         foreach (var collection in _store.Collections)
         {
             var target = collection;
@@ -80,13 +99,12 @@ public sealed class VideoMenu
                 else
                     _store.RemoveFromCollection(target, media);
             };
-            submenu.Items.Add(item);
+            items.Add(item);
         }
 
         if (_store.Collections.Count > 0)
-            submenu.Items.Add(new MenuFlyoutSeparator());
-        submenu.Items.Add(Item("New collection…", "", () => _ = AddToNewCollectionAsync(media)));
-        return submenu;
+            items.Add(new MenuFlyoutSeparator());
+        items.Add(Item("New collection…", "", () => _ = AddToNewCollectionAsync(media)));
     }
 
     public MenuFlyoutItem CreateDetailsItem(MediaItem media) => Item("Details", "", () => _ = ShowDetailsAsync(media));

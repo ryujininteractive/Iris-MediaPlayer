@@ -45,9 +45,10 @@
           PointerExited="Player_PointerExited"
           PointerWheelChanged="Player_PointerWheelChanged">
 
-        <!-- Video surface: click to pause, double-click for fullscreen. In the mini player, drag to move. -->
+        <!-- Video surface: click to pause, double-click for fullscreen, hold for 2× speed. In the mini player, drag to move. -->
         <Grid x:Name="VideoHost" Background="Transparent" SizeChanged="VideoHost_SizeChanged"
-              Tapped="VideoHost_Tapped" DoubleTapped="VideoHost_DoubleTapped" PointerPressed="VideoHost_PointerPressed">
+              Tapped="VideoHost_Tapped" DoubleTapped="VideoHost_DoubleTapped" PointerPressed="VideoHost_PointerPressed"
+              PointerReleased="VideoHost_PointerReleased" PointerCaptureLost="VideoHost_PointerReleased">
             <SwapChainPanel x:Name="VideoPanel" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
             <!-- The card's thumbnail grows into this frame, then fades as the first video frame arrives. -->
             <Border x:Name="PosterFrame" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -305,7 +306,7 @@
                                 IsEnabled="False" ToolTipService.ToolTip="Mute (M)" AutomationProperties.Name="Mute">
                             <FontIcon x:Name="MuteIcon" Glyph="&#xE767;" FontSize="17" />
                         </Button>
-                        <Slider x:Name="VolumeSlider" Width="96" Minimum="0" Maximum="100" Value="100"
+                        <Slider x:Name="VolumeSlider" Width="128" Minimum="0" Maximum="200" Value="100"
                                 VerticalAlignment="Center" ValueChanged="VolumeSlider_ValueChanged"
                                 AutomationProperties.Name="Volume" />
                     </StackPanel>
@@ -479,6 +480,22 @@
                                     <ComboBoxItem Content="21:9" Tag="21:9" />
                                     <ComboBoxItem Content="2.35:1" Tag="2.35:1" />
                                 </ComboBox>
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="STATS" Style="{StaticResource IrisLabelTextStyle}" Margin="0,0,0,4" />
+                            <Button Style="{StaticResource IrisSheetRowButtonStyle}" Click="Stats_Click">
+                                <TextBlock x:Name="StatsButtonText" Text="Show playback stats" VerticalAlignment="Center" />
+                            </Button>
+                            <Grid x:Name="StatsPanel" Visibility="Collapsed" Margin="12,4,12,0" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Decoder&#x0a;Resolution&#x0a;Dropped frames&#x0a;Buffer" FontSize="13" LineHeight="24"
+                                           Foreground="{StaticResource IrisTextSecondaryBrush}" />
+                                <TextBlock x:Name="StatsText" Grid.Column="1" FontSize="13" LineHeight="24" TextAlignment="Right" />
                             </Grid>
                         </StackPanel>
                     </StackPanel>

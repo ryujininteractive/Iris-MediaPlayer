@@ -16,6 +16,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Windows.UI.Core;
 using VirtualKey = Windows.System.VirtualKey;
 
@@ -47,7 +48,6 @@ public sealed partial class PlayerView : UserControl
     private static readonly double[] Speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
     private static readonly string[] SpeedLabels = ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"];
     private static readonly VideoZoomMode[] ZoomModes = [VideoZoomMode.Fit, VideoZoomMode.Fill, VideoZoomMode.Stretch];
-    private static readonly TimeSpan SeekThrottle = TimeSpan.FromMilliseconds(90);
 
     private readonly DispatcherQueueTimer _controlsHideTimer;
     private readonly DispatcherQueueTimer _singleTapTimer;
@@ -55,6 +55,8 @@ public sealed partial class PlayerView : UserControl
     private readonly DispatcherQueueTimer _osdTimer;
     private readonly DispatcherQueueTimer _autoplayTimer;
     private readonly DispatcherQueueTimer _posterTimer;
+    private readonly DispatcherQueueTimer _holdTimer;
+    private readonly DispatcherQueueTimer _statsTimer;
 
     private LibraryStore? _store;
     private MpvPlayback? _mpv;
@@ -79,6 +81,16 @@ public sealed partial class PlayerView : UserControl
     private double _silenceEndsAt = -1;
     private double _normalSpeed = 1;
 
+    // Holding the mouse button (or a finger) on the video plays it fast until it's let go
+    private const double HoldSpeed = 2;
+    private bool _isHoldingSpeed;
+    private DateTime _holdEndedUtc;
+
+    /// <summary>The speed playback should have now: a silence being skipped, then a hold, then the chosen speed.</summary>
+    private double CurrentSpeed => _isHurryingSilence ? SilenceSpeed : _isHoldingSpeed ? HoldSpeed : _normalSpeed;
+
+    private SystemMediaControls? _mediaControls;
+
     // Queue and current file
     private IReadOnlyList<MediaItem> _queue = [];
     private int _queueIndex;
@@ -91,6 +103,8 @@ public sealed partial class PlayerView : UserControl
     // Playback state reported by mpv
     private bool _isFileLoaded;
     private bool _isAtEnd;
+    private bool _isBuffering;
+    private bool _isShowingBuffering;
     private bool _isPaused = true;
     private bool _isMuted;
     private double _durationSeconds;
@@ -107,6 +121,7 @@ public sealed partial class PlayerView : UserControl
     private double _subtitleDelay;
     private IReadOnlyList<MpvChapter> _chapters = [];
     private int _currentChapter = -1;
+    private bool _usesServerChapters;
     private double _audioDelay;
 
     // UI state
@@ -121,7 +136,6 @@ public sealed partial class PlayerView : UserControl
     private bool _isCursorHidden;
     private bool _isDraggingSeek;
     private double _dragPosition;
-    private DateTime _lastDragSeekUtc;
     private VideoZoomMode _zoomMode;
     private int _autoplaySecondsLeft;
     private DateTime _lastDoubleTapUtc;
@@ -139,6 +153,8 @@ public sealed partial class PlayerView : UserControl
         _osdTimer = CreateTimer(dispatcher, TimeSpan.FromSeconds(1.5), (_, _) => OsdBanner.Visibility = Visibility.Collapsed);
         _autoplayTimer = CreateTimer(dispatcher, TimeSpan.FromSeconds(1), AutoplayTimer_Tick, repeating: true);
         _posterTimer = CreateTimer(dispatcher, TimeSpan.FromMilliseconds(350), (_, _) => Motion.Fade(PosterFrame, 0, Motion.Slow));
+        _holdTimer = CreateTimer(dispatcher, TimeSpan.FromMilliseconds(500), (_, _) => StartHoldSpeed());
+        _statsTimer = CreateTimer(dispatcher, TimeSpan.FromSeconds(1), (_, _) => UpdateStats(), repeating: true);
 
         ZoomSegments.Items = ["Fit", "Fill screen", "Stretch"];
         SpeedSegments.Items = SpeedLabels;
@@ -160,6 +176,7 @@ public sealed partial class PlayerView : UserControl
 
         // Preview so player shortcuts win over focused buttons and sliders inside the player.
         PreviewKeyDown += Player_PreviewKeyDown;
+        Loaded += (_, _) => WatchTitleBar();
     }
 
     /// <summary>The user asked to leave the player (Back button or Escape).</summary>
@@ -178,6 +195,9 @@ public sealed partial class PlayerView : UserControl
     public event EventHandler<MediaItem>? MediaChanged;
 
     private bool _isStandalone;
+
+    // Kept in a field so its events stay connected.
+    private InputNonClientPointerSource? _titleBarInput;
 
     /// <summary>
     /// True when the player is its own window (a file opened from Explorer) rather than a page
@@ -225,9 +245,13 @@ public sealed partial class PlayerView : UserControl
         PlayQueueItem(index, fromCard: true);
     }
 
+    /// <summary>Counts up for every link looked up and every stop, so a late answer never starts playing.</summary>
+    private int _openRequest;
+
     /// <summary>Saves progress and stops playback. Called when leaving the player.</summary>
     public void Stop()
     {
+        _openRequest++;
         SaveProgress();
         StopRemote();
         StopSeekPreview();
@@ -236,6 +260,8 @@ public sealed partial class PlayerView : UserControl
         SetSheetOpen(false);
         _singleTapTimer.Stop();
         _controlsHideTimer.Stop();
+        EndHoldSpeed();
+        _mediaControls?.Hide();
         _isFileLoaded = false;
         SetCursorHidden(false);
         TryMpv(mpv => mpv.Stop());
@@ -243,6 +269,7 @@ public sealed partial class PlayerView : UserControl
 
     public void ShowStatusMessage(string message)
     {
+        _isShowingBuffering = false;
         PlaybackProgress.IsActive = false;
         PlaybackStatusText.Text = message;
         PlayerStatus.Visibility = Visibility.Visible;
@@ -315,8 +342,9 @@ public sealed partial class PlayerView : UserControl
         SaveProgress();
         StopRemote();
         StopSeekPreview();
-        foreach (var timer in new[] { _controlsHideTimer, _singleTapTimer, _resumeBannerTimer, _osdTimer, _autoplayTimer, _posterTimer })
+        foreach (var timer in new[] { _controlsHideTimer, _singleTapTimer, _resumeBannerTimer, _osdTimer, _autoplayTimer, _posterTimer, _holdTimer, _statsTimer })
             timer.Stop();
+        _mediaControls?.Hide();
         SetCursorHidden(false);
 
         if (_mpv is not null)
@@ -339,12 +367,14 @@ public sealed partial class PlayerView : UserControl
         StopSeekPreview();
         HideEndPanel();
         HideResumeBanner();
+        EndHoldSpeed();
+        _isShowingBuffering = false;
 
         _queueIndex = index;
         _currentMedia = _queue[index];
         // Settings › Playback › Resume decides whether the saved point is used, offered or ignored.
-        // Streamed videos resume from where the server says; local files from Iris's own record.
-        var savedPosition = _currentMedia.IsRemote
+        // Jellyfin and Stash videos resume from where the server says; everything else from Iris's own record.
+        var savedPosition = _currentMedia.Remote is not null
             ? _currentMedia.ServerResumeSeconds
             : _store?.GetResumePosition(_currentMedia) ?? 0;
         var resumeMode = PlayerSettings.Resume;
@@ -427,6 +457,50 @@ public sealed partial class PlayerView : UserControl
         NextButton.IsEnabled = HasNext;
         ToolTipService.SetToolTip(NextButton, NextMedia is { } next ? $"Next: {next.Title} (Shift+N)" : "Next (Shift+N)");
         UpdateDetails();
+        UpdateMediaControls();
+    }
+
+    /// <summary>Shows this video in Windows' media panel, with the keys that can do something now.</summary>
+    private void UpdateMediaControls()
+    {
+        if (_currentMedia is null || Visibility != Visibility.Visible)
+            return;
+        try
+        {
+            if (_mediaControls is null)
+            {
+                // A player window starts its first video before it's on screen; OnFileLoaded comes back here.
+                if (XamlRoot?.ContentIslandEnvironment is not { } environment)
+                    return;
+                _mediaControls = new SystemMediaControls(Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId),
+                    button => DispatcherQueue.TryEnqueue(() => OnMediaButton(button)));
+            }
+            _mediaControls.Show(_currentMedia.Title, _currentMedia.FolderName, PreviousButton.IsEnabled, NextButton.IsEnabled, _isPaused);
+        }
+        catch (COMException)
+        {
+            // Windows without its media features: the player works, just without the panel.
+        }
+    }
+
+    private void OnMediaButton(Windows.Media.SystemMediaTransportControlsButton button)
+    {
+        // A press can arrive just after the player was closed.
+        if (Visibility != Visibility.Visible)
+            return;
+        switch (button)
+        {
+            case Windows.Media.SystemMediaTransportControlsButton.Play when _isPaused || _isAtEnd:
+            case Windows.Media.SystemMediaTransportControlsButton.Pause when !_isPaused:
+                TogglePause();
+                break;
+            case Windows.Media.SystemMediaTransportControlsButton.Next:
+                PlayNext();
+                break;
+            case Windows.Media.SystemMediaTransportControlsButton.Previous:
+                PlayPrevious();
+                break;
+        }
     }
 
     /// <summary>"Folder · 3 of 12 · 4K" under the title.</summary>
@@ -572,16 +646,56 @@ public sealed partial class PlayerView : UserControl
         if (_mpv is null || _currentMedia is null)
             return;
 
+        if (_currentMedia.Open is { } open)
+        {
+            _ = OpenThenPlayAsync(_currentMedia, open);
+            return;
+        }
+
         ApplyPreferences();
 
         try
         {
-            _mpv.LoadFile(_currentMedia.StreamUrl ?? _currentMedia.FilePath, _resumedFrom);
+            _mpv.LoadFile(_currentMedia.StreamUrl ?? _currentMedia.FilePath, _resumedFrom, _currentMedia.HttpHeaders, _currentMedia.SubtitleUrls);
         }
         catch (Exception exception)
         {
             ShowStatusMessage($"Could not open this video: {exception.Message}");
         }
+    }
+
+    /// <summary>
+    /// Saved links and server videos don't know their address until they're asked for. Gets the
+    /// version to play, puts it in the queue and starts it, unless something else was picked meanwhile.
+    /// </summary>
+    private async Task OpenThenPlayAsync(MediaItem media, Func<Task<MediaItem>> open)
+    {
+        var request = ++_openRequest;
+        TryMpv(mpv => mpv.Stop());
+        PlaybackStatusText.Text = "Finding the video…";
+        MediaItem? opened = null;
+        string? problem = null;
+        try
+        {
+            opened = await open();
+        }
+        catch (Exception exception)
+        {
+            problem = exception.Message;
+        }
+
+        if (request != _openRequest || !ReferenceEquals(_currentMedia, media) || _mpv is null)
+            return;
+        if (opened is null)
+        {
+            PosterFrame.Visibility = Visibility.Collapsed;
+            ShowStatusMessage(problem!);
+            return;
+        }
+        var queue = _queue.ToList();
+        queue[_queueIndex] = opened;
+        _queue = queue;
+        PlayQueueItem(_queueIndex);
     }
 
     private void Mpv_SwapChainChanged(IntPtr swapChain)
@@ -603,7 +717,12 @@ public sealed partial class PlayerView : UserControl
                 SaveProgressIfDue();
                 if (_isHurryingSilence && _silenceEndsAt >= 0 && position >= _silenceEndsAt)
                     EndSilenceHurry();
+                UpdateServerChapter();
                 UpdateSkipSegment();
+                break;
+            case "paused-for-cache" when value is bool buffering:
+                _isBuffering = buffering;
+                UpdateBuffering();
                 break;
             case "duration" when value is double duration:
                 _durationSeconds = Math.Max(0, duration);
@@ -618,7 +737,7 @@ public sealed partial class PlayerView : UserControl
                 // Silence is measured from where playback is; after a jump it starts over.
                 EndSilenceHurry();
                 break;
-            case "chapter" when value is long chapter:
+            case "chapter" when value is long chapter && !_usesServerChapters:
                 _currentChapter = (int)chapter;
                 UpdateDetails();
                 BuildChapterRows();
@@ -668,19 +787,31 @@ public sealed partial class PlayerView : UserControl
                 MuteIcon.Glyph = muted ? MutedGlyph : VolumeGlyph;
                 break;
             case "speed" when value is double speed:
-                // Skip silence's own speed-up isn't the viewer's speed choice.
-                if (Math.Abs(speed - SilenceSpeed) > 0.001)
+                // The speed-ups of skip silence and holding aren't the viewer's speed choice.
+                if (!_isHoldingSpeed && Math.Abs(speed - SilenceSpeed) > 0.001)
                 {
                     _normalSpeed = speed;
                     UpdatePlaybackSpeedSelection(speed);
                 }
                 break;
             case "playback-error" when value is int error:
-                ShowStatusMessage($"mpv could not play this file (error {error}).");
+                ShowStatusMessage(DescribePlaybackError(error));
                 PlayPauseButton.IsEnabled = false;
                 PosterFrame.Visibility = Visibility.Collapsed;
                 break;
         }
+    }
+
+    private string DescribePlaybackError(int error)
+    {
+        const int nothingToPlay = -16, unknownFormat = -17;
+        if (_currentMedia is not { IsRemote: true } media)
+            return $"mpv could not play this file (error {error}).";
+        if (RemoteMedia.IsLink(media.FilePath))
+            return error is nothingToPlay or unknownFormat
+                ? "Iris couldn’t find a video it can play at this link."
+                : "Iris couldn’t open this link. Check your connection and the link. The video may have moved, or need a sign-in.";
+        return "Iris couldn’t play this video from the server. Check that the server is on and you’re connected.";
     }
 
     private void OnFileLoaded()
@@ -689,6 +820,7 @@ public sealed partial class PlayerView : UserControl
         SyncPauseState();
         PlaybackProgress.IsActive = false;
         PlayerStatus.Visibility = Visibility.Collapsed;
+        UpdateBuffering();
         PlayPauseButton.IsEnabled = true;
         SeekBackwardButton.IsEnabled = true;
         SeekForwardButton.IsEnabled = true;
@@ -709,13 +841,25 @@ public sealed partial class PlayerView : UserControl
         ShowControlsTemporarily();
         UpdateSubtitlePosition();
 
-        // Recently played and Continue watching are for files on this PC; server videos sync in a later version.
-        if (_currentMedia is { IsRemote: false })
+        // Jellyfin and Stash keep their own record of what was played; Iris keeps the rest.
+        if (_currentMedia is { Remote: null })
             _store?.RecordRecent(_currentMedia);
         if (_resumedFrom > 0)
             ShowResumeBanner();
         else if (_offeredResumeAt > 0)
             ShowResumeOffer();
+    }
+
+    /// <summary>Shows the spinner while a stream that was playing waits for more data.</summary>
+    private void UpdateBuffering()
+    {
+        var show = _isBuffering && _isFileLoaded;
+        if (show == _isShowingBuffering)
+            return;
+        _isShowingBuffering = show;
+        PlaybackProgress.IsActive = show;
+        PlaybackStatusText.Text = "Buffering…";
+        PlayerStatus.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---------- Progress and resume ----------
@@ -734,7 +878,7 @@ public sealed partial class PlayerView : UserControl
             ReportRemote(remote);
             return;
         }
-        if (_store is null || _currentMedia is null || _currentMedia.IsRemote || !_isFileLoaded || _durationSeconds <= 0)
+        if (_store is null || _currentMedia is null || !_isFileLoaded || _durationSeconds <= 0)
             return;
 
         var position = _isAtEnd ? _durationSeconds : _positionSeconds;
@@ -963,6 +1107,7 @@ public sealed partial class PlayerView : UserControl
     {
         PlayPauseIcon.Glyph = paused ? PlayGlyph : PauseGlyph;
         MiniPlayPauseIcon.Glyph = PlayPauseIcon.Glyph;
+        _mediaControls?.SetPaused(paused);
         var label = paused ? "Play" : "Pause";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayPauseButton, label);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MiniPlayPauseButton, label);
@@ -1068,12 +1213,8 @@ public sealed partial class PlayerView : UserControl
 
         _dragPosition = PositionAt(e);
         UpdateTimes();
-        if (DateTime.UtcNow - _lastDragSeekUtc >= SeekThrottle)
-        {
-            _lastDragSeekUtc = DateTime.UtcNow;
-            var target = _dragPosition;
-            TryMpv(mpv => mpv.Seek(target));
-        }
+        var target = _dragPosition;
+        TryMpv(mpv => mpv.ScrubTo(target));
     }
 
     private void SeekTrack_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -1086,7 +1227,11 @@ public sealed partial class PlayerView : UserControl
         _positionSeconds = target;
         _isDraggingSeek = false;
         SeekTrack.ReleasePointerCapture(e.Pointer);
-        TryMpv(mpv => mpv.Seek(target));
+        TryMpv(mpv =>
+        {
+            mpv.EndScrub();
+            mpv.Seek(target);
+        });
         UpdateTimes();
         e.Handled = true;
     }
@@ -1096,6 +1241,7 @@ public sealed partial class PlayerView : UserControl
         if (!_isDraggingSeek)
             return;
         _isDraggingSeek = false;
+        TryMpv(mpv => mpv.EndScrub());
         UpdateTimes();
     }
 
@@ -1144,7 +1290,7 @@ public sealed partial class PlayerView : UserControl
             SeekPreviewFrame.Width = width;
             // Pictures are made 1.5× the on-screen size so they stay sharp on high-DPI screens.
             SeekPreviewer? previewer = null;
-            previewer = new SeekPreviewer(_currentMedia.StreamUrl ?? _currentMedia.FilePath, _durationSeconds, width * 3 / 2,
+            previewer = new SeekPreviewer(_currentMedia.StreamUrl ?? _currentMedia.FilePath, _currentMedia.HttpHeaders, _durationSeconds, width * 3 / 2,
                 (_, jpeg) => DispatcherQueue.TryEnqueue(() => ShowSeekPreviewFrame(previewer!, jpeg)));
             _seekPreviewer = previewer;
         }
@@ -1221,7 +1367,11 @@ public sealed partial class PlayerView : UserControl
 
     private void ChangeVolume(double delta)
     {
-        VolumeSlider.Value = Math.Clamp(VolumeSlider.Value + delta, VolumeSlider.Minimum, VolumeSlider.Maximum);
+        var volume = VolumeSlider.Value + delta;
+        // Stop at 100% on the way up, so going louder than normal takes one more step.
+        if (VolumeSlider.Value < 100 && volume > 100)
+            volume = 100;
+        VolumeSlider.Value = Math.Clamp(volume, VolumeSlider.Minimum, VolumeSlider.Maximum);
         ShowOsd($"Volume {VolumeSlider.Value:0}%");
     }
 
@@ -1253,6 +1403,7 @@ public sealed partial class PlayerView : UserControl
             return;
 
         _isSheetOpen = open;
+        UpdateStatsTimer();
         var hidden = new Vector3((float)(SheetWidth * 1.04), 0, 0);
         if (open)
         {
@@ -1275,6 +1426,30 @@ public sealed partial class PlayerView : UserControl
         }
     }
 
+    private void Stats_Click(object sender, RoutedEventArgs e)
+    {
+        var show = StatsPanel.Visibility != Visibility.Visible;
+        StatsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        StatsButtonText.Text = show ? "Hide playback stats" : "Show playback stats";
+        UpdateStatsTimer();
+    }
+
+    /// <summary>Stats refresh every second, only while they can be seen.</summary>
+    private void UpdateStatsTimer()
+    {
+        _statsTimer.Stop();
+        if (!_isSheetOpen || StatsPanel.Visibility != Visibility.Visible)
+            return;
+        UpdateStats();
+        _statsTimer.Start();
+    }
+
+    private void UpdateStats() => TryMpv(mpv =>
+    {
+        var stats = mpv.GetStats();
+        StatsText.Text = $"{stats.Decoder}\n{stats.Resolution}\n{stats.DroppedFrames}\n{stats.Buffer}";
+    });
+
     private void ResetPerFileSettings()
     {
         _isUpdatingFileSettings = true;
@@ -1290,6 +1465,7 @@ public sealed partial class PlayerView : UserControl
         _lastSubtitleId = -1;
         _chapters = [];
         _currentChapter = -1;
+        _usesServerChapters = false;
         _skipSegmentsVersion++;
         _serverSkipSegments = [];
         _skipSegments = [];
@@ -1352,11 +1528,37 @@ public sealed partial class PlayerView : UserControl
             _normalSpeed = speed;
             // While skip silence hurries, the new speed starts when the sound comes back.
             if (!_isHurryingSilence)
-            {
-                TryMpv(mpv => mpv.SetSpeed(speed));
-                UpdateSpeedLabel(speed);
-            }
+                ApplySpeed();
         }
+    }
+
+    private void ApplySpeed()
+    {
+        var speed = CurrentSpeed;
+        TryMpv(mpv => mpv.SetSpeed(speed));
+        UpdateSpeedLabel(speed);
+    }
+
+    private void StartHoldSpeed()
+    {
+        if (!_isFileLoaded || _isPaused || _isAtEnd)
+            return;
+        _isHoldingSpeed = true;
+        ApplySpeed();
+        // Stays up until the button is let go.
+        ShowOsd($"{HoldSpeed:0}× speed");
+        _osdTimer.Stop();
+    }
+
+    private void EndHoldSpeed()
+    {
+        _holdTimer.Stop();
+        if (!_isHoldingSpeed)
+            return;
+        _isHoldingSpeed = false;
+        _holdEndedUtc = DateTime.UtcNow;
+        OsdBanner.Visibility = Visibility.Collapsed;
+        ApplySpeed();
     }
 
     private void UpdatePlaybackSpeedSelection(double speed)
@@ -1670,10 +1872,31 @@ public sealed partial class PlayerView : UserControl
         // A single chapter is just the whole film; treat it as no chapters.
         if (_chapters.Count == 1)
             _chapters = [];
+        _usesServerChapters = _chapters.Count == 0 && _currentMedia?.ServerChapters.Count > 0;
+        if (_usesServerChapters)
+        {
+            var markers = _currentMedia!.ServerChapters;
+            // The part before the first marker needs a chapter of its own.
+            if (markers[0].Time > 0.5)
+                markers = [(0, "Start"), .. markers];
+            _chapters = markers.Select((marker, index) => new MpvChapter(index, marker.Time, marker.Title)).ToList();
+            _currentChapter = -1;
+            UpdateServerChapter();
+        }
         BuildChapterRows();
         UpdateChapterMarks();
         UpdateDetails();
         RefreshSkipSegments();
+    }
+
+    /// <summary>mpv only follows the file's own chapters, so the current server chapter is worked out here.</summary>
+    private void UpdateServerChapter()
+    {
+        if (!_usesServerChapters || ChapterAt(_positionSeconds) is not { } chapter || chapter.Index == _currentChapter)
+            return;
+        _currentChapter = chapter.Index;
+        UpdateDetails();
+        BuildChapterRows();
     }
 
     // ---------- Skip intro ----------
@@ -1708,7 +1931,8 @@ public sealed partial class PlayerView : UserControl
     {
         _skipSegments = _serverSkipSegments.Count > 0
             ? _serverSkipSegments
-            : _durationSeconds > 0
+            // A server marker is a moment, not a part with an end, so one called "Intro" isn't skipped.
+            : _durationSeconds > 0 && !_usesServerChapters
                 ? SkipSegment.FromChapters(_chapters.Select(chapter => (chapter.Time, chapter.Title)).ToList(), _durationSeconds)
                 : [];
         UpdateSkipSegment();
@@ -1825,8 +2049,7 @@ public sealed partial class PlayerView : UserControl
                 return;
             _isHurryingSilence = true;
             _silenceEndsAt = -1;
-            TryMpv(mpv => mpv.SetSpeed(SilenceSpeed));
-            UpdateSpeedLabel(SilenceSpeed);
+            ApplySpeed();
         }
         else if (!isQuiet && _isHurryingSilence)
         {
@@ -1852,9 +2075,7 @@ public sealed partial class PlayerView : UserControl
             return;
         _isHurryingSilence = false;
         _silenceEndsAt = -1;
-        var speed = _normalSpeed;
-        TryMpv(mpv => mpv.SetSpeed(speed));
-        UpdateSpeedLabel(speed);
+        ApplySpeed();
     }
 
     /// <summary>The chapter playing at <paramref name="seconds"/>, or null when the file has none.</summary>
@@ -1979,10 +2200,11 @@ public sealed partial class PlayerView : UserControl
             menu.Items.Add(CreateMenuItem("Show in File Explorer", "", async () =>
                 await Windows.System.Launcher.LaunchFolderPathAsync(media.FolderPath)));
         }
-        if (_currentMedia is { IsRemote: false } current && _videoMenu is not null)
+        if (_currentMedia is { } current && _videoMenu is not null)
         {
             menu.Items.Add(_videoMenu.CreateCollectionMenu(current));
-            menu.Items.Add(_videoMenu.CreateDetailsItem(current));
+            if (!current.IsRemote)
+                menu.Items.Add(_videoMenu.CreateDetailsItem(current));
         }
         menu.Items.Add(CreateMenuItem("Load subtitle file…", "", () => LoadSubtitle_Click(this, new RoutedEventArgs())));
         menu.Items.Add(CreateMenuItem("Playback settings", "", () => SetSheetOpen(true)));
@@ -2003,6 +2225,10 @@ public sealed partial class PlayerView : UserControl
     private void VideoHost_Tapped(object sender, TappedRoutedEventArgs e)
     {
         Focus(FocusState.Programmatic);
+
+        // Letting go after holding for 2× speed isn't a click.
+        if (_isHoldingSpeed || (DateTime.UtcNow - _holdEndedUtc).TotalMilliseconds < 400)
+            return;
 
         // With the sheet open, a click on the video just closes it.
         if (_isSheetOpen)
@@ -2031,8 +2257,19 @@ public sealed partial class PlayerView : UserControl
     private void VideoHost_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (_isMini)
+        {
             MiniSurface_PointerPressed(sender, e);
+            return;
+        }
+        if (!e.GetCurrentPoint(VideoHost).Properties.IsLeftButtonPressed)
+            return;
+        // Captured, so letting go outside the window still ends the hold.
+        VideoHost.CapturePointer(e.Pointer);
+        _holdTimer.Stop();
+        _holdTimer.Start();
     }
+
+    private void VideoHost_PointerReleased(object sender, PointerRoutedEventArgs e) => EndHoldSpeed();
 
     /// <summary>The mini player has no title bar, so dragging anywhere on it moves the window.</summary>
     private void MiniSurface_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -2047,20 +2284,36 @@ public sealed partial class PlayerView : UserControl
         e.Handled = true;
     }
 
+    /// <summary>
+    /// Clicking or dragging the title bar of a window that's already active raises no Activated event,
+    /// so take the keyboard back from here too.
+    /// </summary>
+    private void WatchTitleBar()
+    {
+        if (_titleBarInput is not null || XamlRoot?.ContentIslandEnvironment is not { } environment)
+            return;
+        _titleBarInput = InputNonClientPointerSource.GetForWindowId(environment.AppWindowId);
+        _titleBarInput.CaptionTapped += (_, _) => DispatcherQueue.TryEnqueue(RestoreKeyboardFocus);
+        _titleBarInput.ExitedMoveSize += (_, _) => DispatcherQueue.TryEnqueue(RestoreKeyboardFocus);
+    }
+
     private void RestoreKeyboardFocus()
     {
         if (Visibility != Visibility.Visible || XamlRoot is null)
             return;
-        if (FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInsidePlayer(focused))
+        // XAML can think the player is focused while Windows sends the keys to the title bar's window,
+        // so move the real keyboard focus into the content first.
+        InputFocusController.GetForIsland(XamlRoot.ContentIsland).TrySetFocus();
+        if (FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInsidePlayerOrDialog(focused))
             return;
         Focus(FocusState.Programmatic);
     }
 
-    private bool IsInsidePlayer(DependencyObject element)
+    private bool IsInsidePlayerOrDialog(DependencyObject element)
     {
         for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
         {
-            if (ReferenceEquals(current, this))
+            if (ReferenceEquals(current, this) || current is ContentDialog)
                 return true;
         }
         return false;

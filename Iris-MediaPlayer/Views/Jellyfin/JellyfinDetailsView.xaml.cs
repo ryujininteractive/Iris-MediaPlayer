@@ -43,6 +43,12 @@ public sealed partial class JellyfinDetailsView : UserControl
     /// <summary>Play something from this page; the queue is the season's episodes for shows.</summary>
     public event EventHandler<PlayRequest>? PlayRequested;
 
+    /// <summary>The title shown was deleted from the server.</summary>
+    public event EventHandler? Deleted;
+
+    /// <summary>The right-click menu, for its collections list.</summary>
+    public VideoMenu? Menu { get; set; }
+
     /// <summary>The title shown, for the Back button's label.</summary>
     public string? Title => _item?.Name;
 
@@ -103,6 +109,8 @@ public sealed partial class JellyfinDetailsView : UserControl
 
     private void Fill(JellyfinItem item)
     {
+        CollectionButton.Visibility = item.IsPlayable ? Visibility.Visible : Visibility.Collapsed;
+        DeleteButton.Visibility = item.CanDelete ? Visibility.Visible : Visibility.Collapsed;
         var client = _client!;
         BackdropImage.Source = JellyfinUi.Load(client.GetImageUrl(item, JellyfinImage.Backdrop, JellyfinUi.BackdropWidth),
             decodeWidth: JellyfinUi.BackdropWidth);
@@ -342,7 +350,7 @@ public sealed partial class JellyfinDetailsView : UserControl
         if (_client is null)
             return;
         var queue = season.Count > 0 ? season.Select(entry => JellyfinUi.ToMediaItem(_client, entry)).ToList() : [];
-        var media = queue.FirstOrDefault(entry => entry.FilePath == JellyfinUi.Key(episode)) ?? JellyfinUi.ToMediaItem(_client, episode);
+        var media = queue.FirstOrDefault(entry => entry.FilePath == JellyfinUi.Key(_client, episode)) ?? JellyfinUi.ToMediaItem(_client, episode);
         PlayRequested?.Invoke(this, new PlayRequest(media, queue.Count > 0 ? queue : [media]));
     }
 
@@ -413,6 +421,39 @@ public sealed partial class JellyfinDetailsView : UserControl
         {
             item.IsPlayed = !item.IsPlayed;
             UpdateMarks();
+        }
+    }
+
+    private void Collection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_item is { } item && _client is not null)
+            Menu?.ShowCollections(CollectionButton, JellyfinUi.ToCardMedia(_client, item));
+    }
+
+    private async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_item is not { } item || _client is not { } client)
+            return;
+        var what = item.Type == "Series" ? $"Every episode of “{item.Name}”" : $"“{item.Name}”";
+        if (!await Dialogs.ConfirmAsync(XamlRoot, "Delete from the server?",
+                $"{what} and the video files are deleted from {client.ServerName}, for everyone who uses it. This can’t be undone.", "Delete"))
+            return;
+
+        DeleteButton.IsEnabled = false;
+        try
+        {
+            await client.DeleteAsync(item.Id);
+            Menu?.ForgetDeleted(JellyfinUi.Key(client, item));
+            if (ReferenceEquals(_item, item))
+                Deleted?.Invoke(this, EventArgs.Empty);
+        }
+        catch (JellyfinException exception)
+        {
+            await Dialogs.ShowMessageAsync(XamlRoot, "Couldn’t delete it", exception.Message);
+        }
+        finally
+        {
+            DeleteButton.IsEnabled = true;
         }
     }
 

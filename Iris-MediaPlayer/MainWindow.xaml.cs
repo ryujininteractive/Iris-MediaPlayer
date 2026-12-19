@@ -1,6 +1,7 @@
 using Iris_MediaPlayer.Models;
 using Iris_MediaPlayer.Services;
 using Iris_MediaPlayer.Views;
+using Iris_MediaPlayer.Views.Servers;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,6 +10,8 @@ using Microsoft.UI.Xaml.Media;
 using System;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 
@@ -35,6 +38,8 @@ public sealed partial class MainWindow : Window
         WindowChrome.ExtendIntoTitleBar(this, AppTitleBar);
         _sectionBeforePlayer = HomePage;
 
+        // First, so a server from an older Iris is carried over before anything reads the server settings.
+        _ = MediaServers.All;
         _store = new LibraryStore(DispatcherQueue);
         // Only a scan the user asked for (adding a folder) greys out the rail. The startup scan below
         // passes showBusy: false, so Iris stays usable while it runs.
@@ -54,6 +59,7 @@ public sealed partial class MainWindow : Window
         LibraryPage.PlayRequested += (_, request) => StartPlayback(request);
         LibraryPage.AddFolderRequested += (_, _) => PickAndAddFolder();
 
+        ServersPage.Initialize(_store);
         ServersPage.PlayRequested += (_, request) => StartPlayback(request);
 
         SettingsPage.Initialize(_store, _updater);
@@ -74,7 +80,8 @@ public sealed partial class MainWindow : Window
 
         Rail.Loaded += async (_, _) =>
         {
-            SelectRail(HomeRailButton, animate: false);
+            ShowHome(animate: false);
+            ShowFirstRun();
             await _store.RefreshAsync(showBusy: false);
             _ = CheckForUpdateAsync();
         };
@@ -107,10 +114,72 @@ public sealed partial class MainWindow : Window
                 ShowSection(SettingsPage);
                 break;
             default:
-                SelectRail(HomeRailButton);
-                ShowSection(HomePage);
+                ShowHome();
                 break;
         }
+    }
+
+    /// <summary>Opens what's picked as Home in Settings. A server or folder that's gone falls back to Iris's own Home.</summary>
+    private void ShowHome(bool animate = true)
+    {
+        SelectRail(HomeRailButton, animate);
+        var home = AppSettings.HomePage;
+        if (home.StartsWith("server:", StringComparison.Ordinal) && MediaServers.Find(home["server:".Length..]) is { } server)
+        {
+            MediaServers.Active = server;
+            ShowSection(ServersPage);
+            ServersPage.Activate();
+        }
+        else if (home.StartsWith("folder:", StringComparison.Ordinal) && home["folder:".Length..] is var folder
+                 && _store.FolderPaths.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        {
+            LibraryPage.ShowFolder(folder, folder);
+            ShowSection(LibraryPage);
+        }
+        else
+        {
+            ShowSection(HomePage);
+        }
+    }
+
+    // ---------- First run ----------
+
+    /// <summary>The first-run steps over the window; null once they're done.</summary>
+    private FirstRunView? _firstRun;
+
+    private void ShowFirstRun()
+    {
+        if (AppSettings.FirstRunDone)
+            return;
+        // Someone updating from an older Iris has been set up for a while.
+        if (_store.FolderPaths.Count > 0 || MediaServers.All.Count > 0 || _store.RecentMedia.Count > 0 || _store.ContinueWatching.Count > 0)
+        {
+            AppSettings.FirstRunDone = true;
+            return;
+        }
+
+        _firstRun = new FirstRunView();
+        _firstRun.Initialize(_store);
+        _firstRun.AddFolderRequested += (_, _) => PickAndAddFolder();
+        _firstRun.Finished += (_, _) => EndFirstRun();
+        _firstRun.ConnectRequested += (_, kind) =>
+        {
+            EndFirstRun();
+            ShowJellyfin();
+            MediaServers.RequestAdd(kind);
+        };
+        Grid.SetRow(_firstRun, 1);
+        Grid.SetColumnSpan(_firstRun, 2);
+        WindowRoot.Children.Add(_firstRun);
+    }
+
+    private void EndFirstRun()
+    {
+        if (_firstRun is null)
+            return;
+        WindowRoot.Children.Remove(_firstRun);
+        _firstRun = null;
+        AppSettings.FirstRunDone = true;
     }
 
     private void ShowLibrary()
@@ -181,22 +250,50 @@ public sealed partial class MainWindow : Window
 
     // ---------- Search ----------
 
-    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    private CancellationTokenSource? _serverSearch;
+
+    /// <summary>Videos on this PC show at once; servers are asked when typing pauses, and add to the list.</summary>
+    private async void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         SearchShortcutHint.Visibility = string.IsNullOrEmpty(sender.Text) && sender.FocusState == FocusState.Unfocused
             ? Visibility.Visible
             : Visibility.Collapsed;
+        _serverSearch?.Cancel();
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput)
             return;
 
-        sender.ItemsSource = _store.Search(sender.Text.Trim()).Take(8).ToList();
+        var text = sender.Text.Trim();
+        var hits = _store.Search(text).Take(8).Select(media => new SearchHit(media.Title, media.Subtitle, media)).ToList();
+        sender.ItemsSource = hits;
+        if (text.Length < 2)
+            return;
+
+        var cancel = _serverSearch = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(350, cancel.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        var found = await ServerSearch.FindAsync(text, cancel.Token);
+        if (found.Count > 0 && !cancel.IsCancellationRequested)
+            sender.ItemsSource = hits.Concat(found).ToList();
     }
 
     private void SearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
-        if (args.ChosenSuggestion is MediaItem media)
+        _serverSearch?.Cancel();
+        if (args.ChosenSuggestion is SearchHit { Media: { } media })
         {
             StartPlayback(new PlayRequest(media));
+            return;
+        }
+        if (args.ChosenSuggestion is SearchHit { Server: { } server, Item: { } item })
+        {
+            ServersPage.OpenItem(server, item);
+            ShowJellyfin();
             return;
         }
 
@@ -215,6 +312,7 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_LostFocus(object sender, RoutedEventArgs e)
     {
+        _serverSearch?.Cancel();
         SearchShortcutHint.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         AnimateSearchWidth(440);
     }
@@ -252,6 +350,11 @@ public sealed partial class MainWindow : Window
             LibraryPage.FocusFilter();
             args.Handled = true;
         }
+        else if (ServersPage.Visibility == Visibility.Visible)
+        {
+            ServersPage.FocusSearch();
+            args.Handled = true;
+        }
     }
 
     private void OpenAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
@@ -259,6 +362,24 @@ public sealed partial class MainWindow : Window
     {
         PickAndPlayVideo();
         args.Handled = true;
+    }
+
+    private void LinkAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
+        Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        // In the player, L skips ahead.
+        if (PlayerPage.Visibility == Visibility.Visible)
+            return;
+        PickAndPlayLink();
+        args.Handled = true;
+    }
+
+    private void PlayLink_Click(object sender, RoutedEventArgs e) => PickAndPlayLink();
+
+    private async void PickAndPlayLink()
+    {
+        if (await PlayLinkDialog.ShowAsync(Content.XamlRoot, _store) is { } link && _store.ResolveMedia(link) is { } media)
+            StartPlayback(new PlayRequest(media));
     }
 
     private void OpenVideo_Click(object sender, RoutedEventArgs e) => PickAndPlayVideo();
@@ -393,12 +514,15 @@ public sealed partial class MainWindow : Window
 
     private void StartPlayback(PlayRequest request)
     {
+        // A video dropped on the first-run steps plays; they've done their job.
+        EndFirstRun();
         if (PlayerPage.Visibility != Visibility.Visible)
         {
-            (_sectionBeforePlayer, _railBeforePlayer) =
-                LibraryPage.Visibility == Visibility.Visible ? ((UIElement)LibraryPage, LibraryRailButton)
-                : ServersPage.Visibility == Visibility.Visible ? (ServersPage, JellyfinRailButton)
-                : (HomePage, HomeRailButton);
+            _sectionBeforePlayer = LibraryPage.Visibility == Visibility.Visible ? LibraryPage
+                : ServersPage.Visibility == Visibility.Visible ? ServersPage
+                : HomePage;
+            // Home can be a server or folder too, so the button that was lit says where this was.
+            _railBeforePlayer = _selectedRailButton == SettingsRailButton ? HomeRailButton : _selectedRailButton;
         }
 
         ShowSection(PlayerPage);

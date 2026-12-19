@@ -223,6 +223,8 @@ public sealed class LibraryStore : IDisposable
     /// <summary>Finds a library item by path, or creates a one-off item for a file outside the library.</summary>
     public MediaItem? ResolveMedia(string filePath)
     {
+        if (IsHidden(filePath))
+            return null;
         var libraryMedia = _allMedia.FirstOrDefault(media => string.Equals(media.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
         if (libraryMedia is not null)
             return libraryMedia;
@@ -230,10 +232,42 @@ public sealed class LibraryStore : IDisposable
         if (_oneOffMedia.TryGetValue(filePath, out var oneOffMedia))
             return oneOffMedia;
 
-        var resolved = MediaLibraryService.TryCreateMediaItem(filePath);
+        var resolved = RemoteMedia.IsRemoteKey(filePath) ? RemoteMedia.Resolve(filePath) : MediaLibraryService.TryCreateMediaItem(filePath);
         if (resolved is not null)
             _oneOffMedia[filePath] = resolved;
         return resolved;
+    }
+
+    /// <summary>Stash videos stay out of sight everywhere while Stash is switched off.</summary>
+    private static bool IsHidden(string key) => key.StartsWith("stash://", StringComparison.Ordinal) && !AppSettings.StashEnabled;
+
+    /// <summary>A video was deleted from its server: collections forget it too.</summary>
+    public void ForgetDeletedRemote(string key)
+    {
+        _oneOffMedia.Remove(key);
+        RemoteMedia.Forget(key, keepCard: false);
+        var changed = false;
+        foreach (var collection in Collections)
+            changed |= collection.FilePaths.RemoveAll(path => string.Equals(path, key, StringComparison.OrdinalIgnoreCase)) > 0;
+        if (!changed)
+            return;
+        SaveCollections();
+        CollectionsChanged?.Invoke();
+    }
+
+    /// <summary>Saves a link or server video's card, and makes lists show the new title and picture.</summary>
+    private void RememberRemote(MediaItem media, bool played = false)
+    {
+        RemoteMedia.Remember(media, played);
+        _oneOffMedia.Remove(media.FilePath);
+    }
+
+    /// <summary>Takes a link out of Recent links, Recently played and Continue watching. Collections keep it.</summary>
+    public void ForgetLink(MediaItem media)
+    {
+        RemoveFromRecent(media);
+        RemoveFromContinueWatching(media);
+        RemoteMedia.Forget(media.FilePath, keepCard: Collections.Any(collection => IsInCollection(collection, media)));
     }
 
     /// <summary>Opens a file that the user picked or dropped, without adding it to the library.</summary>
@@ -251,6 +285,8 @@ public sealed class LibraryStore : IDisposable
     /// </summary>
     public IReadOnlyList<MediaItem> GetFolderQueue(MediaItem media)
     {
+        if (media.IsRemote)
+            return [media];
         try
         {
             var queue = Directory.EnumerateFiles(media.FolderPath)
@@ -296,6 +332,8 @@ public sealed class LibraryStore : IDisposable
     {
         if (_backdrops.TryGetValue(media.FilePath, out var cached))
             return cached;
+        if (media.IsRemote)
+            return media.Thumbnail;
 
         try
         {
@@ -318,7 +356,7 @@ public sealed class LibraryStore : IDisposable
     /// <summary>All library and one-off media, de-duplicated and sorted by title.</summary>
     public List<MediaItem> GetAllKnownMedia()
         => _allMedia
-            .Concat(_oneOffMedia.Values)
+            .Concat(_oneOffMedia.Values.Where(media => !IsHidden(media.FilePath)))
             .GroupBy(media => media.FilePath, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .OrderBy(media => media.Title, StringComparer.CurrentCultureIgnoreCase)
@@ -327,7 +365,7 @@ public sealed class LibraryStore : IDisposable
     private async Task LoadThumbnailsAsync(IReadOnlyList<MediaItem> mediaItems)
     {
         using var limit = new SemaphoreSlim(4);
-        var tasks = mediaItems.Select(async media =>
+        var tasks = mediaItems.Where(media => !media.IsRemote).Select(async media =>
         {
             await limit.WaitAsync();
             try
@@ -363,7 +401,7 @@ public sealed class LibraryStore : IDisposable
     public void ClearImageCache()
     {
         _backdrops.Clear();
-        var known = _allMedia.Concat(_oneOffMedia.Values).Concat(ContinueWatching).Concat(RecentMedia).Distinct().ToList();
+        var known = _allMedia.Concat(_oneOffMedia.Values).Concat(ContinueWatching).Concat(RecentMedia).Where(media => !media.IsRemote).Distinct().ToList();
         foreach (var media in known)
             media.Thumbnail = null;
         _ = LoadThumbnailsAsync(known);
@@ -387,6 +425,7 @@ public sealed class LibraryStore : IDisposable
 
         ClearContinueWatching();
         _oneOffMedia.Clear();
+        RemoteMedia.Clear();
         await RefreshAsync(showBusy: false);
     }
 
@@ -394,6 +433,8 @@ public sealed class LibraryStore : IDisposable
 
     public void RecordRecent(MediaItem media)
     {
+        if (media.IsRemote)
+            RememberRemote(media, played: true);
         _recentFilePaths.RemoveAll(path => string.Equals(path, media.FilePath, StringComparison.OrdinalIgnoreCase));
         _recentFilePaths.Insert(0, media.FilePath);
         if (_recentFilePaths.Count > MaxRecentItems)
@@ -460,6 +501,11 @@ public sealed class LibraryStore : IDisposable
         RefreshContinueWatching();
     }
 
+    /// <summary>When a video in Continue watching was last watched, to sort it among server videos.</summary>
+    public DateTime LastWatchedUtc(string filePath)
+        => _progress.MostRecent().FirstOrDefault(saved => string.Equals(saved.FilePath, filePath, StringComparison.OrdinalIgnoreCase)).Entry?.UpdatedUtc
+           ?? DateTime.MinValue;
+
     /// <summary>
     /// Takes a video out of Continue watching by forgetting where it was stopped. The file and
     /// everything else about it stay; it plays from the start next time.
@@ -524,6 +570,8 @@ public sealed class LibraryStore : IDisposable
     {
         if (IsInCollection(collection, media))
             return;
+        if (media.IsRemote)
+            RememberRemote(media);
         collection.FilePaths.Add(media.FilePath);
         SaveCollections();
         CollectionsChanged?.Invoke();

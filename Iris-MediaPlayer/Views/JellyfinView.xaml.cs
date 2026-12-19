@@ -24,8 +24,8 @@ public sealed partial class JellyfinView : UserControl
     private static readonly TimeSpan QuickConnectPoll = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan QuickConnectTimeout = TimeSpan.FromMinutes(5);
 
-    /// <summary>One place in the section: Home, a library (null = Favorites), or a details page.</summary>
-    private sealed record Place(string Kind, JellyfinItem? Item);
+    /// <summary>One place in the section: Home, a library (null = Favorites), search results, or a details page.</summary>
+    private sealed record Place(string Kind, JellyfinItem? Item, string? Search = null);
 
     private JellyfinClient? _client;
     private JellyfinServerInfo? _server;
@@ -36,13 +36,31 @@ public sealed partial class JellyfinView : UserControl
     private readonly HashSet<string> _stale = [];
     private CancellationTokenSource? _loading;
     private CancellationTokenSource? _quickConnect;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _searchTimer;
+    private VideoMenu? _menu;
+    /// <summary>A title picked in the main search, opened as soon as its server's pages are up.</summary>
+    private JellyfinItem? _pending;
+    private bool _isReady;
     private bool _hasLoaded;
     private bool _isActive;
 
     public JellyfinView()
     {
         InitializeComponent();
-        JellyfinSession.Changed += () => DispatcherQueue.TryEnqueue(() => _ = ShowCurrentStateAsync());
+        MediaServers.CurrentChanged += kind =>
+        {
+            if (kind == MediaServerKind.Jellyfin)
+                DispatcherQueue.TryEnqueue(() => _ = ShowCurrentStateAsync());
+        };
+        BrowseRoot.ContextRequested += (_, args) =>
+        {
+            if (args.OriginalSource is FrameworkElement { DataContext: JellyfinItem { IsPlayable: true } item } card && _client is not null)
+                _menu?.Show(card, JellyfinUi.ToCardMedia(_client, item), args);
+        };
+        _searchTimer = DispatcherQueue.CreateTimer();
+        _searchTimer.Interval = TimeSpan.FromMilliseconds(400);
+        _searchTimer.IsRepeating = false;
+        _searchTimer.Tick += (_, _) => ShowSearch();
 
         HomePage.ItemInvoked += (_, item) => _ = OpenAsync(item);
         HomePage.DetailsRequested += (_, item) => Navigate(new Place("Details", item));
@@ -50,6 +68,14 @@ public sealed partial class JellyfinView : UserControl
         HomePage.LibraryRequested += (_, library) => SelectTab(_libraries.ToList().FindIndex(entry => entry.Id == library.Id) + 1);
         LibraryPage.ItemInvoked += (_, item) => _ = OpenAsync(item);
         DetailsPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
+        DetailsPage.Deleted += (_, _) =>
+        {
+            _stale.UnionWith(["Home", "Library", "Details"]);
+            if (_history.Count > 0)
+                Show(_history.Pop(), goingBack: true);
+            else
+                SelectTab(0);
+        };
     }
 
     public event EventHandler<PlayRequest>? PlayRequested;
@@ -70,9 +96,59 @@ public sealed partial class JellyfinView : UserControl
         HomePage.IsActive = false;
     }
 
+    /// <summary>The right-click menu, shared with the rest of Iris.</summary>
+    public VideoMenu? Menu
+    {
+        get => _menu;
+        set => _menu = DetailsPage.Menu = value;
+    }
+
+    /// <summary>Opens a film or show's page once this server's pages are showing.</summary>
+    public void OpenItem(JellyfinItem item)
+    {
+        _pending = item;
+        // After the server switch this may come with, which is queued first.
+        DispatcherQueue.TryEnqueue(OpenPending);
+    }
+
+    private void OpenPending()
+    {
+        if (!_isReady || _pending is not { } item)
+            return;
+        _pending = null;
+        _ = OpenAsync(item);
+    }
+
+    /// <summary>Opens the search box (Ctrl+F).</summary>
+    public void FocusSearch()
+    {
+        if (_isReady)
+            SearchFlyout.ShowAt(SearchButton);
+    }
+
+    /// <summary>Asks for a server, also when one is connected. With an address it goes straight to signing in.</summary>
+    public void ShowConnect(string? address)
+    {
+        _hasLoaded = true;
+        _isReady = false;
+        CancelQuickConnect();
+        AddressBox.Text = UserNameBox.Text = string.Empty;
+        ShowAddressStep(address);
+        if (address is not null)
+            _ = ConnectAsync();
+    }
+
+    /// <summary>Adding was cancelled or finished: back to the library, when a server is connected.</summary>
+    public void EndConnect()
+    {
+        if (SignInRoot.Visibility == Visibility.Visible && JellyfinSession.CreateClient() is not null)
+            _ = ShowCurrentStateAsync();
+    }
+
     private async Task ShowCurrentStateAsync()
     {
         _hasLoaded = true;
+        _isReady = false;
         CancelQuickConnect();
         _client = JellyfinSession.CreateClient();
         if (_client is null)
@@ -104,6 +180,8 @@ public sealed partial class JellyfinView : UserControl
             Tabs.Items = new[] { "Home" }.Concat(_libraries.Select(library => library.Name)).Append("Favorites").ToList();
             _history.Clear();
             Show(new Place("Home", null));
+            _isReady = true;
+            OpenPending();
             await HomePage.LoadAsync(_client, _libraries, cancel.Token);
         }
         catch (JellyfinException exception) when (!cancel.IsCancellationRequested)
@@ -147,7 +225,7 @@ public sealed partial class JellyfinView : UserControl
             return;
         _current = place;
         HomePage.Visibility = place.Kind == "Home" ? Visibility.Visible : Visibility.Collapsed;
-        LibraryPage.Visibility = place.Kind == "Library" ? Visibility.Visible : Visibility.Collapsed;
+        LibraryPage.Visibility = place.Kind is "Library" or "Search" ? Visibility.Visible : Visibility.Collapsed;
         DetailsPage.Visibility = place.Kind == "Details" ? Visibility.Visible : Visibility.Collapsed;
         HomePage.IsActive = _isActive && place.Kind == "Home";
         BrowseMessage.Visibility = Visibility.Collapsed;
@@ -170,6 +248,7 @@ public sealed partial class JellyfinView : UserControl
             { Kind: "Home" } => "Home",
             { Kind: "Library", Item: null } => "Favorites",
             { Kind: "Library", Item: { } library } => library.Name,
+            { Kind: "Search" } => "Search results",
             { Item: { } previous } => previous.Name,
             _ => "Back"
         } : "Back";
@@ -183,7 +262,10 @@ public sealed partial class JellyfinView : UserControl
                 _stale.Remove("Library");
                 _ = LibraryPage.ShowAsync(_client, place.Item);
                 break;
-            case "Library" when _stale.Remove("Library"):
+            case "Search" when place.Search is { } text && (!goingBack || LibraryPage.SearchText != text):
+                _ = LibraryPage.SearchAsync(_client, text);
+                break;
+            case "Library" or "Search" when _stale.Remove("Library"):
                 _ = LibraryPage.ReloadAsync();
                 break;
             case "Details" when place.Item is { } item:
@@ -193,7 +275,44 @@ public sealed partial class JellyfinView : UserControl
                 break;
         }
         if (place.Kind != "Home")
-            Motion.EnterFromBelow(place.Kind == "Library" ? LibraryPage : DetailsPage, TimeSpan.Zero, 10);
+            Motion.EnterFromBelow(place.Kind == "Details" ? DetailsPage : LibraryPage, TimeSpan.Zero, 10);
+    }
+
+    // ---------- Search ----------
+
+    private void SearchFlyout_Opened(object? sender, object e)
+    {
+        SearchBox.Focus(FocusState.Programmatic);
+        SearchBox.SelectAll();
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter)
+            return;
+        e.Handled = true;
+        _searchTimer.Stop();
+        ShowSearch();
+        SearchFlyout.Hide();
+    }
+
+    private void ShowSearch()
+    {
+        var text = SearchBox.Text.Trim();
+        if (text.Length < 2 || !_isReady || (_current.Kind == "Search" && _current.Search == text))
+            return;
+        var place = new Place("Search", null, text);
+        // Typing on changes the results in place; Back still goes to where the search started.
+        if (_current.Kind == "Search")
+            Show(place);
+        else
+            Navigate(place);
     }
 
     /// <summary>A card was clicked: films and shows open their page, episodes and videos play.</summary>
@@ -237,7 +356,7 @@ public sealed partial class JellyfinView : UserControl
             }
         }
 
-        var media = queue.FirstOrDefault(entry => entry.FilePath == JellyfinUi.Key(item)) ?? JellyfinUi.ToMediaItem(_client, item);
+        var media = queue.FirstOrDefault(entry => entry.FilePath == JellyfinUi.Key(_client, item)) ?? JellyfinUi.ToMediaItem(_client, item);
         PlayRequested?.Invoke(this, new PlayRequest(media, queue.Count > 0 ? queue : [media]));
     }
 
@@ -258,7 +377,7 @@ public sealed partial class JellyfinView : UserControl
             case "Home":
                 await HomePage.LoadAsync(_client, _libraries, CancellationToken.None);
                 break;
-            case "Library":
+            case "Library" or "Search":
                 await LibraryPage.ReloadAsync();
                 break;
             case "Details" when _current.Item is { } item:
@@ -274,7 +393,7 @@ public sealed partial class JellyfinView : UserControl
             case "Home" when _client is not null:
                 await HomePage.LoadAsync(_client, _libraries, CancellationToken.None);
                 break;
-            case "Library":
+            case "Library" or "Search":
                 await LibraryPage.ReloadAsync();
                 break;
             case "Details" when _current.Item is { } item && _client is not null:
@@ -284,8 +403,7 @@ public sealed partial class JellyfinView : UserControl
     }
 
     private void ServerMenu_Opening(object? sender, object e)
-        => Servers.ServerMenu.Fill(ServerMenuFlyout, MediaServerKind.Jellyfin, $"Signed in as {JellyfinSession.UserName}",
-            () => Refresh_Click(this, new RoutedEventArgs()), JellyfinSession.SignOutAsync);
+        => Servers.ServerMenu.Fill(ServerMenuFlyout, JellyfinSession.Current, () => Refresh_Click(this, new RoutedEventArgs()));
 
     private async void BrowseMessage_ActionClick(object? sender, EventArgs e)
     {
@@ -313,8 +431,8 @@ public sealed partial class JellyfinView : UserControl
         QuickConnectStep.Visibility = Visibility.Collapsed;
         if (!string.IsNullOrEmpty(address))
             AddressBox.Text = address;
-        // While another server is connected, Cancel goes back to it.
-        CancelAddButton.Visibility = MediaServers.IsConnected(MediaServerKind.Stash) ? Visibility.Visible : Visibility.Collapsed;
+        // While a server is connected, Cancel goes back to it.
+        CancelAddButton.Visibility = MediaServers.All.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         AddressBox.Focus(FocusState.Programmatic);
     }
 
@@ -370,8 +488,6 @@ public sealed partial class JellyfinView : UserControl
         QuickConnectStep.Visibility = Visibility.Collapsed;
         QuickConnectButton.Visibility = quickConnect ? Visibility.Visible : Visibility.Collapsed;
         PasswordBox.Password = string.Empty;
-        if (string.IsNullOrEmpty(UserNameBox.Text) && JellyfinSession.UserName is { } previous)
-            UserNameBox.Text = previous;
         (string.IsNullOrEmpty(UserNameBox.Text) ? (Control)UserNameBox : PasswordBox).Focus(FocusState.Programmatic);
     }
 

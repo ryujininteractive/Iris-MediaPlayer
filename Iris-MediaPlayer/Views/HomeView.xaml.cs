@@ -1,6 +1,7 @@
 using Iris_MediaPlayer.Models;
 using Iris_MediaPlayer.Services;
 using Iris_MediaPlayer.Views.Controls;
+using Iris_MediaPlayer.Views.Servers;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -11,12 +12,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
 
 namespace Iris_MediaPlayer.Views;
 
 /// <summary>
 /// Home page: a hero that rotates through up to three featured videos (the ones to resume first,
-/// then the newest), then rows for Continue watching, Recently added and Recently played.
+/// then the newest), then rows for Continue watching, Recently added and Recently played, in the order
+/// picked in Settings. Videos from Jellyfin and Stash mix in with the ones on this PC.
 /// </summary>
 public sealed partial class HomeView : UserControl
 {
@@ -37,6 +40,8 @@ public sealed partial class HomeView : UserControl
     private bool _isActive = true;
     private bool _animateRows = true;
     private int _heroVersion;
+    private HomeFeed _feed = HomeFeed.Empty;
+    private CancellationTokenSource? _feedLoad;
 
     public HomeView()
     {
@@ -63,6 +68,8 @@ public sealed partial class HomeView : UserControl
         {
             _isActive = value;
             UpdateHeroTimer();
+            if (value)
+                RefreshFeed();
         }
     }
 
@@ -80,8 +87,35 @@ public sealed partial class HomeView : UserControl
         store.ContinueWatchingChanged += Refresh;
         // "Hide Continue watching" in Settings takes effect straight away.
         AppSettings.Changed += Refresh;
+        MediaServers.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isActive)
+                RefreshFeed();
+        });
         Refresh();
     }
+
+    /// <summary>Asks the servers again, whenever Home is shown: something may have been watched or added.</summary>
+    private async void RefreshFeed()
+    {
+        _feedLoad?.Cancel();
+        if (_store is null)
+            return;
+        var load = _feedLoad = new CancellationTokenSource();
+        var feed = await HomeFeed.LoadAsync(load.Token);
+        if (load != _feedLoad || load.IsCancellationRequested)
+            return;
+        _feedLoad = null;
+        if (!feed.IsSameAs(_feed))
+            _feed = feed;
+        Refresh();
+    }
+
+    /// <summary>The instance a card shows, so its saved progress is the one resumed.</summary>
+    private MediaItem? Find(string filePath)
+        => _store?.ContinueWatching.Concat(_feed.Watching.Select(entry => entry.Media)).Concat(_feed.Added)
+               .FirstOrDefault(item => string.Equals(item.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
+           ?? _store?.ResolveMedia(filePath);
 
     private void Refresh()
     {
@@ -89,19 +123,45 @@ public sealed partial class HomeView : UserControl
             return;
 
         // Hidden for good in Settings: no row and no "Continue watching" hero slides. Progress is still saved.
-        IReadOnlyList<MediaItem> continueWatching = AppSettings.HideContinueWatching ? [] : _store.ContinueWatching;
-        var recentlyAdded = _store.GetRecentlyAdded(RowSize);
+        IReadOnlyList<MediaItem> continueWatching = AppSettings.HideContinueWatching ? []
+            : _store.ContinueWatching.Select(media => (WatchedUtc: _store.LastWatchedUtc(media.FilePath), Media: media))
+                .Concat(_feed.Watching)
+                .OrderByDescending(entry => entry.WatchedUtc)
+                .Select(entry => entry.Media)
+                .DistinctBy(media => media.FilePath, StringComparer.OrdinalIgnoreCase).ToList();
+        IReadOnlyList<MediaItem> recentlyAdded = AppSettings.HideRecentlyAdded ? []
+            : _store.GetRecentlyAdded(RowSize).Concat(_feed.Added)
+                .OrderByDescending(media => media.LastModified.ToUniversalTime()).Take(RowSize).ToList();
         IReadOnlyList<MediaItem> recentlyPlayed = AppSettings.HideRecentlyPlayed ? [] : _store.RecentMedia;
 
         ShowRow(ContinueSection, ContinueItems, continueWatching);
+        // Servers keep their own list, so there's nothing to clear when the row only holds theirs.
+        ClearContinueButton.Visibility = _store.ContinueWatching.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ShowRow(AddedSection, AddedItems, recentlyAdded);
         ShowRow(RecentSection, RecentItems, recentlyPlayed);
+
+        OrderRows();
 
         UpdateFeatured(BuildFeatured(continueWatching, recentlyAdded, recentlyPlayed));
 
         // Cards only fade up the first time the rows fill, not on every progress update.
         if (_animateRows && (continueWatching.Count > 0 || recentlyAdded.Count > 0))
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => _animateRows = false);
+    }
+
+    private void OrderRows()
+    {
+        var order = AppSettings.HomeRows.Select(UIElement (row) => row switch
+        {
+            "Continue" => ContinueSection,
+            "Added" => AddedSection,
+            _ => RecentSection
+        }).ToList();
+        if (Rows.Children.SequenceEqual(order))
+            return;
+        Rows.Children.Clear();
+        foreach (var section in order)
+            Rows.Children.Add(section);
     }
 
     private static void ShowRow(FrameworkElement section, ItemsRepeater items, IReadOnlyList<MediaItem> media)
@@ -320,21 +380,26 @@ public sealed partial class HomeView : UserControl
     private void UpdateWelcome()
     {
         // Avoid flashing "no videos" while the first scan is still running.
-        if (_store is null || (!_hasScanned && _store.FolderPaths.Count > 0))
+        if (_store is null || (!_hasScanned && _store.FolderPaths.Count > 0) || _feedLoad is not null)
         {
             WelcomeState.Visibility = Visibility.Collapsed;
             return;
         }
 
-        if (_store.FolderPaths.Count == 0)
+        if (_store.AllMedia.Count > 0)
         {
-            WelcomeState.Show("", "Welcome to Iris",
+            WelcomeState.Show("\uE80F", "Nothing to show here",
+                "The rows with videos in them are turned off. Turn them back on in Settings, under Home.", null);
+        }
+        else if (_store.FolderPaths.Count == 0)
+        {
+            WelcomeState.Show("\uE8B7", "Welcome to Iris",
                 "Add a folder of videos and Iris will build your library. You can also open a single file to play it right away.",
                 "Add folder", "Open video");
         }
         else
         {
-            WelcomeState.Show("", "No videos found yet",
+            WelcomeState.Show("\uE8B7", "No videos found yet",
                 "Iris didn’t find any videos in your folders. Add another folder, or open a single file to play it.",
                 "Add folder", "Open video");
         }
@@ -361,27 +426,11 @@ public sealed partial class HomeView : UserControl
 
     private void MediaCard_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string filePath } && _store?.ResolveMedia(filePath) is { } media)
+        if (sender is Button { Tag: string filePath } && Find(filePath) is { } media)
         {
             MediaCard.PrepareToPlay(sender);
             PlayRequested?.Invoke(this, new PlayRequest(media));
         }
-    }
-
-    private void ContinueCard_Click(object sender, RoutedEventArgs e)
-    {
-        // Use the Continue watching instance so its saved progress is the one resumed.
-        if (sender is not Button { Tag: string filePath } || _store is null)
-            return;
-
-        var media = _store.ContinueWatching.FirstOrDefault(item =>
-                        string.Equals(item.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
-                    ?? _store.ResolveMedia(filePath);
-        if (media is null)
-            return;
-
-        MediaCard.PrepareToPlay(sender);
-        PlayRequested?.Invoke(this, new PlayRequest(media));
     }
 
     /// <summary>Right-click (or the menu key) on a card opens the video menu.</summary>
@@ -390,11 +439,7 @@ public sealed partial class HomeView : UserControl
         if (sender is not Button { Tag: string filePath } button || _store is null || _menu is null)
             return;
 
-        // Prefer the Continue watching instance so Play resumes from its saved progress.
-        var media = _store.ContinueWatching.FirstOrDefault(item =>
-                        string.Equals(item.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
-                    ?? _store.ResolveMedia(filePath);
-        if (media is not null)
+        if (Find(filePath) is { } media)
             _menu.Show(button, media, args);
     }
 
@@ -404,11 +449,14 @@ public sealed partial class HomeView : UserControl
         if (sender is not Button { Tag: string filePath } button || _store is null || _menu is null)
             return;
 
-        var media = _store.ContinueWatching.FirstOrDefault(item =>
-                        string.Equals(item.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
-                    ?? _store.ResolveMedia(filePath);
-        if (media is null)
+        if (Find(filePath) is not { } media)
             return;
+        // The server keeps this one's place, so it can only be taken off there.
+        if (_feed.Watching.Any(entry => ReferenceEquals(entry.Media, media)))
+        {
+            _menu.Show(button, media, args);
+            return;
+        }
 
         var remove = new MenuFlyoutItem { Text = "Remove from Continue watching", Icon = new FontIcon { Glyph = "\uE738" } };
         remove.Click += (_, _) => _store.RemoveFromContinueWatching(media);
@@ -426,7 +474,8 @@ public sealed partial class HomeView : UserControl
             Title = "Clear Continue watching?",
             Content = new TextBlock
             {
-                Text = "Every video leaves this row and starts from the beginning next time. Nothing is deleted.",
+                Text = "Every video leaves this row and starts from the beginning next time. Nothing is deleted."
+                       + (_feed.Watching.Count > 0 ? " Videos from your servers stay, because the server remembers those." : string.Empty),
                 TextWrapping = TextWrapping.Wrap
             },
             PrimaryButtonText = "Clear",
