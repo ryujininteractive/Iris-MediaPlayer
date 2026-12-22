@@ -53,11 +53,14 @@ and asks you to restart (or just installs it the next time you open it).
 - Add your folders and it finds all the videos inside, with thumbnails.
 - Home shows what you were watching, what's new and what you played recently.
 - Browse by video or by folder, filter by 4K, in progress or unwatched, and search everything.
-- Make collections, basically your own playlists from any videos, wherever they are.
+- Make collections, basically your own playlists from any videos, wherever they are. Links and
+  server videos can go in them too.
+- Set up Home your way: pick the rows and their order, or open a folder or server instead.
 - Right-click a video to add it to a collection, open its folder, see its details or delete it.
 
 **Watching**
 - Plays almost any format smoothly, since [mpv](https://mpv.io) is doing the actual playback.
+- Plays web links too: paste a video link (`.m3u8` works) or a page with a video in it.
 - Remembers where you stopped, and moves on to the next video in the folder.
 - Hover the seek bar to see a little picture of that moment.
 - Skip intros, recaps and credits with one button (or automatically), and speed through the quiet bits.
@@ -66,14 +69,23 @@ and asks you to restart (or just installs it the next time you open it).
 - Jump between chapters if the movie has them.
 - Change speed, zoom (fit, fill or stretch), crop and aspect ratio.
 - Mini player that stays on top while you do other stuff.
-- Scroll over the video to change the volume.
-- Four themes to pick from: Obsidian, Golden Sheen, Mahogany and Silver Sheen.
+- Scroll over the video to change the volume, up to 200% for quiet videos. Hold the mouse button on
+  the video to play at 2× speed.
+- 10-band equaliser with presets, plus a switch that evens out films that are quiet in the talking
+  bits and loud in the action.
+- Adjust brightness, contrast, saturation, gamma and hue. It's remembered for each video.
+- Media keys and the Windows media panel work.
+- Themes: Obsidian, Golden Sheen, Mahogany, Silver Sheen, any colour you like, or your Windows
+  accent colour.
 
 **Media servers**
 - Connect your **Jellyfin** server and browse it like a proper media center: films, shows,
   details pages, and picking the version, audio and subtitles before you play.
-- Connect **Stash** too, with scenes, performers, studios, tags and markers.
-- Your progress syncs back to the server, and you can switch between servers in one click.
+- Connect **Stash** too, with scenes, performers, studios, tags and markers. It's for adults (18+)
+  and off until you turn it on in Settings.
+- Add more than one server or user and switch between them in one click.
+- Search from Home covers your servers too, and Jellyfin videos can show on Home next to your own.
+- Your progress syncs back to the server.
 - Plex is on the way.
 
 **Opening files**
@@ -98,7 +110,8 @@ and asks you to restart (or just installs it the next time you open it).
 | C | Change zoom |
 | Z / X | Subtitles earlier / later |
 | Esc | Go back |
-| Ctrl+K | Search the library |
+| Ctrl+K | Search your videos and servers |
+| Ctrl+L | Play a link |
 | Ctrl+O | Open a video file |
 
 ## Other stuff
@@ -109,12 +122,7 @@ and asks you to restart (or just installs it the next time you open it).
 
 ## What's coming next
 
-In the order I'm planning to build them:
-
-1. **Plex:** connect your Plex server, like Jellyfin and Stash.
-2. **Video colour:** adjust brightness, contrast, saturation, gamma and hue while you watch.
-3. **Audio equaliser:** a 10-band EQ with presets, plus volume levelling for films that are
-   quiet in the talking bits and loud in the action.
+**Plex** is next: connect your Plex server, like Jellyfin and Stash.
 
 It's still a work in progress, so things will keep changing as I go.
 

@@ -337,7 +337,7 @@ public sealed partial class SettingsView : UserControl
             foreach (var server in servers)
             {
                 var isJellyfin = server.Kind == MediaServerKind.Jellyfin;
-                AddRow($"{MediaServers.KindName(server.Kind)} · {server.Name}",
+                AddRow($"{server.Kind} · {server.Name}",
                     string.IsNullOrEmpty(server.UserName) ? server.Address : $"{server.Address} · signed in as {server.UserName}",
                     ButtonControl(isJellyfin ? "Sign out" : "Disconnect", false, async button =>
                     {
@@ -350,7 +350,6 @@ public sealed partial class SettingsView : UserControl
             }
 
             AddServerRow(MediaServerKind.Jellyfin, "Stream films and shows from your Jellyfin server.");
-            AddServerRow(MediaServerKind.WebDav, "Play videos from a NAS or cloud folder.");
             if (AppSettings.StashEnabled)
                 AddServerRow(MediaServerKind.Stash, "Browse and play your Stash library.");
             AddRow("Plex", "Coming in a later version.", null);
@@ -359,7 +358,7 @@ public sealed partial class SettingsView : UserControl
             void AddServerRow(MediaServerKind kind, string caption)
             {
                 var connected = servers.Any(server => server.Kind == kind);
-                AddRow(connected ? $"Add another {MediaServers.KindName(kind)} server" : MediaServers.KindName(kind), caption,
+                AddRow(connected ? $"Add another {kind} server" : kind.ToString(), caption,
                     ButtonControl("Connect", !connected, _ => OpenServer(kind)));
             }
         }

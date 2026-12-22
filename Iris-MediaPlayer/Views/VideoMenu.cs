@@ -88,6 +88,12 @@ public sealed class VideoMenu
 
     private void FillCollections(System.Collections.Generic.IList<MenuFlyoutItemBase> items, MediaItem media)
     {
+        if (LinkFinder.HasKey(media.FilePath))
+        {
+            items.Add(new MenuFlyoutItem { Text = "This link has a key in it, so Iris won’t save it", IsEnabled = false });
+            return;
+        }
+
         foreach (var collection in _store.Collections)
         {
             var target = collection;

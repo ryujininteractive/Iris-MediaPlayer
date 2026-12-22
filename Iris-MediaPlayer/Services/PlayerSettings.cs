@@ -111,6 +111,20 @@ internal static class PlayerSettings
         set => AppStorage.SetString("PlayerAudioLanguage", string.IsNullOrEmpty(value) ? null : value);
     }
 
+    /// <summary>The equaliser's gains in dB, one for each of <see cref="SoundFilter.Bands"/>.</summary>
+    public static int[] EqualiserGains
+    {
+        get => SoundFilter.ParseGains(AppStorage.GetString("PlayerEqualiser"));
+        set => AppStorage.SetString("PlayerEqualiser", SoundFilter.FormatGains(value));
+    }
+
+    /// <summary>Bring quiet talking up and loud action down.</summary>
+    public static bool LevelVolume
+    {
+        get => AppStorage.GetBool("PlayerLevelVolume") ?? false;
+        set => AppStorage.SetBool("PlayerLevelVolume", value);
+    }
+
     /// <summary>Subtitle size chosen in Settings (1 = normal); the player scales it down a little, see PlayerView.SubtitleBaseScale.</summary>
     public static double SubtitleScale
     {

@@ -151,12 +151,6 @@ public sealed partial class MainWindow : Window
     {
         if (AppSettings.FirstRunDone)
             return;
-        // Someone updating from an older Iris has been set up for a while.
-        if (_store.FolderPaths.Count > 0 || MediaServers.All.Count > 0 || _store.RecentMedia.Count > 0 || _store.ContinueWatching.Count > 0)
-        {
-            AppSettings.FirstRunDone = true;
-            return;
-        }
 
         _firstRun = new FirstRunView();
         _firstRun.Initialize(_store);

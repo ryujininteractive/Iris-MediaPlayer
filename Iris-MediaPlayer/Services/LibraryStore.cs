@@ -433,6 +433,8 @@ public sealed class LibraryStore : IDisposable
 
     public void RecordRecent(MediaItem media)
     {
+        if (LinkFinder.HasKey(media.FilePath))
+            return;
         if (media.IsRemote)
             RememberRemote(media, played: true);
         _recentFilePaths.RemoveAll(path => string.Equals(path, media.FilePath, StringComparison.OrdinalIgnoreCase));
@@ -497,6 +499,8 @@ public sealed class LibraryStore : IDisposable
     public void SaveProgress(MediaItem media, double positionSeconds, double durationSeconds)
     {
         media.SetWatchProgress(positionSeconds, durationSeconds);
+        if (LinkFinder.HasKey(media.FilePath))
+            return;
         _progress.Save(media.FilePath, positionSeconds, durationSeconds);
         RefreshContinueWatching();
     }
@@ -568,6 +572,8 @@ public sealed class LibraryStore : IDisposable
     /// <summary>Adds <paramref name="media"/> to the end of <paramref name="collection"/> if it isn't there yet.</summary>
     public void AddToCollection(MediaCollection collection, MediaItem media)
     {
+        if (LinkFinder.HasKey(media.FilePath))
+            return;
         if (IsInCollection(collection, media))
             return;
         if (media.IsRemote)

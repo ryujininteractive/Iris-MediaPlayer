@@ -106,7 +106,7 @@ internal sealed class MpvPlayback : IDisposable
             Observe("eof-reached", FlagFormat);
             // Where the video sits in the window; changes on resize, zoom and new videos.
             Observe("osd-dimensions", (int)MpvPropertyFormat.String);
-            // Silence reports from the skip-silence filter (see SetSilenceDetection), and seeks, which
+            // Silence reports from the skip-silence filter (see SetAudioFilters), and seeks, which
             // end any silence being hurried through.
             Observe($"af-metadata/{SilenceFilterLabel}", (int)MpvPropertyFormat.String);
             Observe("seeking", FlagFormat);
@@ -134,8 +134,7 @@ internal sealed class MpvPlayback : IDisposable
     /// file, so playback is unpaused here explicitly.
     /// </summary>
     /// <param name="headers">"Name: value" lines sent with every request for this file.</param>
-    /// <param name="subtitleUrls">Subtitle files to load along with it.</param>
-    public void LoadFile(string filePath, double startSeconds = 0, IReadOnlyList<string>? headers = null, IReadOnlyList<string>? subtitleUrls = null)
+    public void LoadFile(string filePath, double startSeconds = 0, IReadOnlyList<string>? headers = null)
     {
         var start = startSeconds > 0 ? startSeconds.ToString("0.###", CultureInfo.InvariantCulture) : "0";
         lock (_gate)
@@ -144,9 +143,8 @@ internal sealed class MpvPlayback : IDisposable
             ThrowIfError(MpvNative.mpv_set_property_string(_handle, "start", start), "set start position");
         }
         SetPaused(false);
-        // Both lists start empty for every file, so one server's sign-in never goes along to the next address.
+        // Starts empty for every file, so one address's headers never go along to the next.
         SetList("http-header-fields", headers ?? []);
-        SetList("sub-files", subtitleUrls ?? []);
         RunCommand("loadfile", filePath, "replace");
     }
 
@@ -229,6 +227,11 @@ internal sealed class MpvPlayback : IDisposable
             ThrowIfError(MpvNative.mpv_set_property_string(_handle, "video-aspect-override", aspect), "set aspect ratio");
         }
     }
+
+    /// <summary>mpv's picture controls, each from -100 to 100 with 0 as the video's own.</summary>
+    public static readonly string[] ColourProperties = ["brightness", "contrast", "saturation", "gamma", "hue"];
+
+    public void SetColour(string property, double value) => SetDouble(property, value, $"set {property}");
 
     /// <summary>
     /// How the video fills the window. Fit letterboxes, Fill zooms until the window is covered
@@ -434,17 +437,20 @@ internal sealed class MpvPlayback : IDisposable
     public const string SilenceFilterLabel = "iris-silence";
 
     /// <summary>
-    /// Turns FFmpeg's silence detector on or off in the audio chain. While on, mpv reports
+    /// Sets the audio chain: FFmpeg's silence detector when <paramref name="detectSilence"/> is on, then
+    /// <paramref name="sound"/> (see <see cref="SoundFilter.BuildChain"/>). While detecting, mpv reports
     /// "lavfi.silence_start" once the sound has stayed below -35 dB for half a second and
     /// "lavfi.silence_end" when it comes back, through the af-metadata/iris-silence property.
     /// </summary>
-    public void SetSilenceDetection(bool on)
+    public void SetAudioFilters(bool detectSilence, string sound)
     {
-        var filters = on ? $"@{SilenceFilterLabel}:lavfi=[silencedetect=noise=-35dB:duration=0.5]" : string.Empty;
+        var filters = detectSilence ? $"@{SilenceFilterLabel}:lavfi=[silencedetect=noise=-35dB:duration=0.5]" : string.Empty;
+        if (sound.Length > 0)
+            filters += $"{(filters.Length > 0 ? "," : "")}@iris-sound:lavfi=[{sound}]";
         lock (_gate)
         {
             ThrowIfDisposed();
-            ThrowIfError(MpvNative.mpv_set_property_string(_handle, "af", filters), "set skip silence");
+            ThrowIfError(MpvNative.mpv_set_property_string(_handle, "af", filters), "change the sound");
         }
     }
 

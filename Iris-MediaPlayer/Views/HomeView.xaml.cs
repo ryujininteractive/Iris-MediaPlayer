@@ -122,15 +122,16 @@ public sealed partial class HomeView : UserControl
         if (_store is null)
             return;
 
+        var feed = _feed.OnlyShown();
         // Hidden for good in Settings: no row and no "Continue watching" hero slides. Progress is still saved.
         IReadOnlyList<MediaItem> continueWatching = AppSettings.HideContinueWatching ? []
             : _store.ContinueWatching.Select(media => (WatchedUtc: _store.LastWatchedUtc(media.FilePath), Media: media))
-                .Concat(_feed.Watching)
+                .Concat(feed.Watching)
                 .OrderByDescending(entry => entry.WatchedUtc)
                 .Select(entry => entry.Media)
                 .DistinctBy(media => media.FilePath, StringComparer.OrdinalIgnoreCase).ToList();
         IReadOnlyList<MediaItem> recentlyAdded = AppSettings.HideRecentlyAdded ? []
-            : _store.GetRecentlyAdded(RowSize).Concat(_feed.Added)
+            : _store.GetRecentlyAdded(RowSize).Concat(feed.Added)
                 .OrderByDescending(media => media.LastModified.ToUniversalTime()).Take(RowSize).ToList();
         IReadOnlyList<MediaItem> recentlyPlayed = AppSettings.HideRecentlyPlayed ? [] : _store.RecentMedia;
 

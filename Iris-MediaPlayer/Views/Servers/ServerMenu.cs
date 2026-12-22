@@ -36,7 +36,6 @@ internal static class ServerMenu
             menu.Items.Add(Item("Add another user…", "\uE77B", () => MediaServers.RequestAdd(MediaServerKind.Jellyfin, current.Address)));
         var add = new MenuFlyoutSubItem { Text = "Add server", Icon = Icon("\uE710") };
         add.Items.Add(Item("Jellyfin", GlyphFor(MediaServerKind.Jellyfin), () => MediaServers.RequestAdd(MediaServerKind.Jellyfin)));
-        add.Items.Add(Item("WebDAV", GlyphFor(MediaServerKind.WebDav), () => MediaServers.RequestAdd(MediaServerKind.WebDav)));
         if (AppSettings.StashEnabled)
             add.Items.Add(Item("Stash", GlyphFor(MediaServerKind.Stash), () => MediaServers.RequestAdd(MediaServerKind.Stash)));
         var plex = Item("Plex  ·  Coming soon", GlyphFor(MediaServerKind.Plex), () => { });
@@ -59,7 +58,6 @@ internal static class ServerMenu
     {
         MediaServerKind.Stash => "\uE8F1",
         MediaServerKind.Plex => "\uE768",
-        MediaServerKind.WebDav => "\uE8B7",
         _ => "\uE774"
     };
 

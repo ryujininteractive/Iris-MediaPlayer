@@ -456,6 +456,24 @@
                         </StackPanel>
 
                         <StackPanel Spacing="10">
+                            <Grid>
+                                <TextBlock Text="EQUALISER" Style="{StaticResource IrisLabelTextStyle}" VerticalAlignment="Center" />
+                                <ComboBox x:Name="EqualiserCombo" HorizontalAlignment="Right" MinWidth="140" PlaceholderText="Custom"
+                                          SelectionChanged="EqualiserCombo_SelectionChanged" AutomationProperties.Name="Equaliser preset" />
+                            </Grid>
+                            <Grid x:Name="EqualiserBands" />
+                            <Grid ColumnSpacing="12" Margin="0,4,0,0">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="Even out the volume" FontSize="14" />
+                                    <TextBlock Text="Louder talking, softer action" Style="{StaticResource IrisCaptionTextStyle}"
+                                               Foreground="{StaticResource IrisTextSecondaryBrush}" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="LevelVolumeToggle" HorizontalAlignment="Right" OnContent="" OffContent=""
+                                              MinWidth="0" Toggled="LevelVolumeToggle_Toggled" AutomationProperties.Name="Even out the volume" />
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="10">
                             <TextBlock Text="PICTURE" Style="{StaticResource IrisLabelTextStyle}" />
                             <Grid ColumnSpacing="10">
                                 <Grid.ColumnDefinitions>
@@ -481,6 +499,10 @@
                                     <ComboBoxItem Content="2.35:1" Tag="2.35:1" />
                                 </ComboBox>
                             </Grid>
+                            <StackPanel x:Name="ColourRows" />
+                            <Button x:Name="ResetColoursButton" Style="{StaticResource IrisSheetRowButtonStyle}" Click="ResetColours_Click" IsEnabled="False">
+                                <TextBlock Text="Reset colours" VerticalAlignment="Center" />
+                            </Button>
                         </StackPanel>
 
                         <StackPanel Spacing="4">

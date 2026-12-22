@@ -2,10 +2,11 @@ using Iris_MediaPlayer.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System;
+using System.Linq;
 
 namespace Iris_MediaPlayer.Views;
 
-/// <summary>The first-run steps: pick a theme, add videos, connect a server. Each can be skipped.</summary>
+/// <summary>The steps shown once to new people and after updating from 1.4.0: pick a theme, add videos, connect a server.</summary>
 public sealed partial class FirstRunView : UserControl
 {
     private const int Steps = 3;
@@ -40,8 +41,10 @@ public sealed partial class FirstRunView : UserControl
         StepText.Text = $"STEP {step + 1} OF {Steps}";
         (TitleText.Text, DescriptionText.Text) = step switch
         {
-            0 => ("Welcome to Iris", "Pick a look to start with. You can change it any time in Settings."),
+            0 => ("Welcome to Iris", "Pick a look you like. You can change it any time in Settings."),
             1 => ("Where are your videos?", "Add a folder and Iris finds the videos in it. They stay where they are."),
+            _ when MediaServers.All is { Count: > 0 } servers => ("Your media servers",
+                $"Connected: {string.Join(", ", servers.Select(server => server.Name).Distinct())}. You can add another one, or you’re done."),
             _ => ("Got a media server?", "Connect one to watch from it here too. If you don’t have one, you’re done.")
         };
         ThemeStep.Visibility = step == 0 ? Visibility.Visible : Visibility.Collapsed;

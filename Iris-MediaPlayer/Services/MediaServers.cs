@@ -4,12 +4,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Iris_MediaPlayer.Services;
 
 /// <summary>The kinds of media server Iris can browse. Plex is listed but not built yet.</summary>
-public enum MediaServerKind { None, Jellyfin, Stash, Plex, WebDav }
+public enum MediaServerKind { None, Jellyfin, Stash, Plex }
 
 /// <summary>
 /// One server the person added (for Jellyfin: one user on one server). Saved in settings.json, so it
@@ -34,9 +35,9 @@ public sealed class SavedServer
     /// <summary>Where the secret is in Credential Manager; null when the server doesn't need one.</summary>
     public string? Credential { get; set; }
 
-    /// <summary>"Living room · Ana" for a Jellyfin user, "NAS · WebDAV" for the rest.</summary>
+    /// <summary>"Living room · Ana" for a Jellyfin user, "Attic · Stash" for the rest.</summary>
     [JsonIgnore]
-    public string Label => $"{Name}  ·  {(Kind == MediaServerKind.Jellyfin && !string.IsNullOrEmpty(UserName) ? UserName : MediaServers.KindName(Kind))}";
+    public string Label => $"{Name}  ·  {(Kind == MediaServerKind.Jellyfin && !string.IsNullOrEmpty(UserName) ? UserName : Kind)}";
 }
 
 /// <summary>
@@ -142,8 +143,6 @@ internal static class MediaServers
         Changed?.Invoke();
     }
 
-    public static string KindName(MediaServerKind kind) => kind == MediaServerKind.WebDav ? "WebDAV" : kind.ToString();
-
     private static string CurrentKey(MediaServerKind kind) => $"Current{kind}Server";
 
     private static List<SavedServer> Load()
@@ -153,14 +152,23 @@ internal static class MediaServers
             return MoveFromOneServerEach();
         if (saved == _loadedFrom)
             return _loaded;
+        _loaded = [];
         try
         {
-            _loaded = JsonSerializer.Deserialize(saved, IrisJsonContext.Default.ListSavedServer) ?? [];
+            foreach (var entry in JsonNode.Parse(saved) as JsonArray ?? [])
+            {
+                try
+                {
+                    if (entry.Deserialize(IrisJsonContext.Default.SavedServer) is { } server)
+                        _loaded.Add(server);
+                }
+                catch (JsonException)
+                {
+                    // A kind this version doesn't have; the other servers still count.
+                }
+            }
         }
-        catch (JsonException)
-        {
-            _loaded = [];
-        }
+        catch (JsonException) { }
         _loadedFrom = saved;
         return _loaded;
     }

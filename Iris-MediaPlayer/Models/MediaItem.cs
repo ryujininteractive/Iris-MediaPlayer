@@ -20,11 +20,8 @@ public sealed record MediaItem(
     /// </summary>
     public string? StreamUrl { get; init; }
 
-    /// <summary>Headers mpv sends with <see cref="StreamUrl"/> ("Name: value"), such as a WebDAV sign-in. Never saved.</summary>
+    /// <summary>Headers mpv sends with <see cref="StreamUrl"/> ("Name: value"). Never saved.</summary>
     public IReadOnlyList<string> HttpHeaders { get; init; } = [];
-
-    /// <summary>Subtitle files to load with a streamed video.</summary>
-    public IReadOnlyList<string> SubtitleUrls { get; init; } = [];
 
     /// <summary>
     /// For saved links and server videos: gets the version to play, with an address that works now.

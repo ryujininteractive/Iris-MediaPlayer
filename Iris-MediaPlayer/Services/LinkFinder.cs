@@ -55,6 +55,33 @@ internal static class LinkFinder
             ? uri.AbsoluteUri : null;
     }
 
+    private static readonly string[] KeyWords = ["token", "apikey", "signature", "password", "passwd", "secret", "credential"];
+    private static readonly string[] KeyNames = ["key", "sig", "auth", "authorization", "authkey", "pass", "pwd", "jwt", "session", "sessionid", "sid", "hdnts", "hdnea", "hdntl"];
+
+    /// <summary>
+    /// True for a web link with a key, token or password in it ("?api_key=…", "user:password@"). Those
+    /// play but are never written to Iris's files. Judged by the name in front of the value, so a link
+    /// that hides its key in the path isn't noticed.
+    /// </summary>
+    public static bool HasKey(string link)
+    {
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return false;
+        if (uri.UserInfo.Length > 0)
+            return true;
+        // Unescaped, so a whole link carried inside another one is looked at too.
+        foreach (var part in Uri.UnescapeDataString(uri.Query + uri.Fragment).Split('?', '&', ';', '#'))
+        {
+            var equals = part.IndexOf('=');
+            if (equals <= 0 || equals == part.Length - 1)
+                continue;
+            var name = string.Concat(part[..equals].Where(char.IsLetterOrDigit)).ToLowerInvariant();
+            if (KeyNames.Contains(name) || KeyWords.Any(name.Contains))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>The file name in a link without its extension, or "Video".</summary>
     public static string TitleFrom(string link)
     {

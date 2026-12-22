@@ -2,12 +2,9 @@ using Iris_MediaPlayer.Models;
 using Iris_MediaPlayer.Services;
 using Iris_MediaPlayer.Services.Jellyfin;
 using Iris_MediaPlayer.Services.Stash;
-using Iris_MediaPlayer.Services.WebDav;
 using Iris_MediaPlayer.Views.Jellyfin;
 using Iris_MediaPlayer.Views.Stash;
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -26,9 +23,6 @@ internal static class ServerMedia
     {
         if (RemoteMedia.IsLink(key))
             return FromLink(key, await LinkFinder.FindAsync(key));
-
-        if (key.StartsWith(WebDavSession.KeyPrefix, StringComparison.Ordinal))
-            return await OpenWebDavAsync(new Uri(key[WebDavSession.KeyPrefix.Length..]));
 
         var server = ServerFor(key) ?? throw new InvalidOperationException(NotConnected);
         var id = new Uri(key).AbsolutePath.Trim('/');
@@ -65,25 +59,5 @@ internal static class ServerMedia
         {
             StreamUrl = found.Url,
             HttpHeaders = found.Referer is { } referer ? ["Referer: " + referer] : []
-        };
-
-    private static async Task<MediaItem> OpenWebDavAsync(Uri file)
-    {
-        var server = WebDavSession.ServerFor(file) ?? throw new InvalidOperationException(NotConnected);
-        var client = WebDavSession.CreateClient(server);
-        // Asking for the folder finds the subtitles next to the video, and says plainly when the server is off.
-        var folder = await client.ListAsync(new Uri(file, "."));
-        var entry = folder.FirstOrDefault(entry => !entry.IsFolder && entry.Url == file)
-                    ?? throw new WebDavException("This video isn’t on the server any more.");
-        return ToMediaItem(client, server, entry, folder);
-    }
-
-    public static MediaItem ToMediaItem(WebDavClient client, SavedServer server, WebDavEntry entry, IEnumerable<WebDavEntry> folder)
-        => new(WebDavSession.KeyPrefix + entry.Url.AbsoluteUri, Path.GetFileNameWithoutExtension(entry.Name), string.Empty, server.Name,
-            Path.GetExtension(entry.Name) is { Length: > 0 } extension ? extension.ToLowerInvariant() : ".video", entry.Modified ?? DateTime.MinValue)
-        {
-            StreamUrl = entry.Url.AbsoluteUri,
-            HttpHeaders = client.Authorization is { } authorization ? ["Authorization: " + authorization] : [],
-            SubtitleUrls = WebDavClient.SubtitlesFor(folder, entry.Name).Select(subtitle => subtitle.Url.AbsoluteUri).ToList()
         };
 }

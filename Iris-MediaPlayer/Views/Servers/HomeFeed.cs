@@ -29,6 +29,18 @@ internal sealed record HomeFeed(IReadOnlyList<(DateTime WatchedUtc, MediaItem Me
                .SequenceEqual(other.Watching.Select(entry => (entry.Media.FilePath, entry.Media.WatchProgress)))
            && Added.Select(media => media.FilePath).SequenceEqual(other.Added.Select(media => media.FilePath));
 
+    /// <summary>
+    /// This feed without the kinds of server switched off since it was loaded. A new one can take a
+    /// while when a server doesn't answer, and hidden videos mustn't stay on screen until then.
+    /// </summary>
+    public HomeFeed OnlyShown()
+        => new(Watching.Where(entry => IsShown(entry.Media)).ToList(), Added.Where(IsShown).ToList());
+
+    private static bool IsShown(MediaItem media)
+        => media.FilePath.StartsWith("stash://", StringComparison.Ordinal)
+            ? AppSettings.StashEnabled && AppSettings.StashOnHome
+            : AppSettings.JellyfinOnHome;
+
     public static async Task<HomeFeed> LoadAsync(CancellationToken cancel)
     {
         var servers = new List<SavedServer>();

@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace Iris_MediaPlayer.Services;
 
-/// <summary>The audio and subtitle tracks the user picked for one video.</summary>
+/// <summary>The audio and subtitle tracks and the picture colours the user picked for one video.</summary>
 public sealed class TrackChoice
 {
     /// <summary>mpv audio track id; null keeps mpv's own choice.</summary>
@@ -18,11 +18,14 @@ public sealed class TrackChoice
     /// <summary>A subtitle file the user added, loaded again next time.</summary>
     public string? SubtitleFile { get; set; }
 
+    /// <summary>One value for each of <see cref="MpvPlayback.ColourProperties"/>; null leaves the picture alone.</summary>
+    public int[]? Colours { get; set; }
+
     public DateTime UpdatedUtc { get; set; }
 }
 
 /// <summary>
-/// Remembers the audio and subtitle tracks chosen for each video, so reopening it doesn't mean
+/// Remembers the tracks and colours chosen for each video, so reopening it doesn't mean
 /// choosing them again. Kept apart from the resume points, which are dropped once a video is watched.
 /// </summary>
 internal static class TrackChoiceStore
@@ -47,6 +50,8 @@ internal static class TrackChoiceStore
         choice.SubtitleFile = trackId >= 0 ? file : null;
     });
 
+    public static void SetColours(string key, int[]? colours) => Update(key, choice => choice.Colours = colours);
+
     public static void Remove(string key)
     {
         lock (Gate)
@@ -59,7 +64,7 @@ internal static class TrackChoiceStore
 
     private static void Update(string key, Action<TrackChoice> change)
     {
-        if (string.IsNullOrEmpty(key))
+        if (string.IsNullOrEmpty(key) || LinkFinder.HasKey(key))
             return;
 
         lock (Gate)

@@ -4,6 +4,7 @@ using Iris_MediaPlayer.Views.Controls;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -57,6 +58,7 @@ public sealed partial class PlayerView : UserControl
     private readonly DispatcherQueueTimer _posterTimer;
     private readonly DispatcherQueueTimer _holdTimer;
     private readonly DispatcherQueueTimer _statsTimer;
+    private readonly DispatcherQueueTimer _adjustTimer;
 
     private LibraryStore? _store;
     private MpvPlayback? _mpv;
@@ -155,10 +157,12 @@ public sealed partial class PlayerView : UserControl
         _posterTimer = CreateTimer(dispatcher, TimeSpan.FromMilliseconds(350), (_, _) => Motion.Fade(PosterFrame, 0, Motion.Slow));
         _holdTimer = CreateTimer(dispatcher, TimeSpan.FromMilliseconds(500), (_, _) => StartHoldSpeed());
         _statsTimer = CreateTimer(dispatcher, TimeSpan.FromSeconds(1), (_, _) => UpdateStats(), repeating: true);
+        _adjustTimer = CreateTimer(dispatcher, TimeSpan.FromMilliseconds(200), (_, _) => SaveAdjustments());
 
         ZoomSegments.Items = ["Fit", "Fill screen", "Stretch"];
         SpeedSegments.Items = SpeedLabels;
         SpeedSegments.SelectedIndex = Array.IndexOf(Speeds, 1d);
+        BuildAdjustmentSliders();
 
         VolumeSlider.Value = savedVolume;
         AutoplayToggle.IsOn = PlayerSettings.AutoplayNext;
@@ -342,7 +346,7 @@ public sealed partial class PlayerView : UserControl
         SaveProgress();
         StopRemote();
         StopSeekPreview();
-        foreach (var timer in new[] { _controlsHideTimer, _singleTapTimer, _resumeBannerTimer, _osdTimer, _autoplayTimer, _posterTimer, _holdTimer, _statsTimer })
+        foreach (var timer in new[] { _controlsHideTimer, _singleTapTimer, _resumeBannerTimer, _osdTimer, _autoplayTimer, _posterTimer, _holdTimer, _statsTimer, _adjustTimer })
             timer.Stop();
         _mediaControls?.Hide();
         SetCursorHidden(false);
@@ -632,7 +636,9 @@ public sealed partial class PlayerView : UserControl
             _normalSpeed = PlayerSettings.DefaultSpeed;
             _isHurryingSilence = false;
             _silenceEndsAt = -1;
+            ShowSoundSettings();
             SetSkipSilence(PlayerSettings.SkipSilence);
+            ApplyColours();
             mpv.SetSubtitleScale(PlayerSettings.SubtitleScale * SubtitleBaseScale);
             mpv.SetPreferredLanguages(
                 PlayerSettings.SubtitleLanguage == PlayerSettings.SubtitlesOff ? string.Empty : PlayerSettings.SubtitleLanguage,
@@ -656,7 +662,7 @@ public sealed partial class PlayerView : UserControl
 
         try
         {
-            _mpv.LoadFile(_currentMedia.StreamUrl ?? _currentMedia.FilePath, _resumedFrom, _currentMedia.HttpHeaders, _currentMedia.SubtitleUrls);
+            _mpv.LoadFile(_currentMedia.StreamUrl ?? _currentMedia.FilePath, _resumedFrom, _currentMedia.HttpHeaders);
         }
         catch (Exception exception)
         {
@@ -872,6 +878,10 @@ public sealed partial class PlayerView : UserControl
 
     private void SaveProgress()
     {
+        // A slider moved just before the video changes still counts for this one.
+        if (_adjustTimer.IsRunning)
+            SaveAdjustments();
+
         // Server videos keep their resume point on the server.
         if (_currentMedia?.Remote is { } remote)
         {
@@ -1455,7 +1465,11 @@ public sealed partial class PlayerView : UserControl
         _isUpdatingFileSettings = true;
         AspectRatioCombo.SelectedIndex = 0;
         CropCombo.SelectedIndex = 0;
+        var colours = _currentMedia is { } media ? TrackChoiceStore.Get(media.FilePath)?.Colours : null;
+        for (var index = 0; index < _colourSliders.Length; index++)
+            _colourSliders[index].Value = colours?.ElementAtOrDefault(index) ?? 0;
         _isUpdatingFileSettings = false;
+        ApplyColours();
         _audioDelay = 0;
         _subtitleDelay = 0;
         _audioTracks = [];
@@ -1483,6 +1497,147 @@ public sealed partial class PlayerView : UserControl
             mpv.SetAspectOverride("-1");
             mpv.SetCropRatio(null);
         });
+    }
+
+    // ---------- Colours and equaliser ----------
+
+    private static readonly string[] ColourLabels = ["Brightness", "Contrast", "Saturation", "Gamma", "Hue"];
+    private readonly Slider[] _colourSliders = new Slider[ColourLabels.Length];
+    private readonly Slider[] _bandSliders = new Slider[SoundFilter.Bands.Length];
+
+    private void BuildAdjustmentSliders()
+    {
+        for (var index = 0; index < ColourLabels.Length; index++)
+        {
+            var value = new TextBlock { Text = "0", Width = 36, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            var slider = _colourSliders[index] = new Slider { Minimum = -100, Maximum = 100, VerticalAlignment = VerticalAlignment.Center, IsThumbToolTipEnabled = false };
+            AutomationProperties.SetName(slider, ColourLabels[index]);
+            slider.ValueChanged += (_, e) =>
+            {
+                value.Text = e.NewValue.ToString("0", CultureInfo.CurrentCulture);
+                if (_isUpdatingFileSettings)
+                    return;
+                ApplyColours();
+                _adjustTimer.Start();
+            };
+            var row = new Grid
+            {
+                ColumnDefinitions = { new() { Width = new GridLength(84) }, new(), new() { Width = GridLength.Auto } },
+                Children = { new TextBlock { Text = ColourLabels[index], FontSize = 14, VerticalAlignment = VerticalAlignment.Center }, slider, value }
+            };
+            Grid.SetColumn(slider, 1);
+            Grid.SetColumn(value, 2);
+            ColourRows.Children.Add(row);
+        }
+
+        EqualiserCombo.ItemsSource = SoundFilter.Presets.Select(preset => preset.Name).ToList();
+        for (var index = 0; index < SoundFilter.Bands.Length; index++)
+        {
+            var hz = SoundFilter.Bands[index];
+            var slider = _bandSliders[index] = new Slider
+            {
+                Orientation = Orientation.Vertical, Height = 120, HorizontalAlignment = HorizontalAlignment.Center,
+                Minimum = -SoundFilter.MaximumGain, Maximum = SoundFilter.MaximumGain
+            };
+            AutomationProperties.SetName(slider, $"{hz} Hz");
+            slider.ValueChanged += (_, _) =>
+            {
+                if (_isUpdatingFileSettings)
+                    return;
+                ShowPresetName();
+                _adjustTimer.Start();
+            };
+            var label = new TextBlock { Text = hz < 1000 ? $"{hz}" : $"{hz / 1000}k", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center };
+            var band = new StackPanel { Children = { slider, label } };
+            Grid.SetColumn(band, index);
+            EqualiserBands.ColumnDefinitions.Add(new ColumnDefinition());
+            EqualiserBands.Children.Add(band);
+        }
+    }
+
+    private int[] ColourValues => [.. _colourSliders.Select(slider => (int)slider.Value)];
+    private int[] BandGains => [.. _bandSliders.Select(slider => (int)slider.Value)];
+
+    private void ApplyColours()
+    {
+        var values = ColourValues;
+        ResetColoursButton.IsEnabled = values.Any(value => value != 0);
+        TryMpv(mpv =>
+        {
+            for (var index = 0; index < values.Length; index++)
+                mpv.SetColour(MpvPlayback.ColourProperties[index], values[index]);
+        });
+    }
+
+    private void ResetColours_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var slider in _colourSliders)
+            slider.Value = 0;
+    }
+
+    /// <summary>Puts the saved equaliser and volume levelling on the sheet's controls.</summary>
+    private void ShowSoundSettings()
+    {
+        _isUpdatingFileSettings = true;
+        var gains = PlayerSettings.EqualiserGains;
+        for (var index = 0; index < gains.Length; index++)
+            _bandSliders[index].Value = gains[index];
+        LevelVolumeToggle.IsOn = PlayerSettings.LevelVolume;
+        _isUpdatingFileSettings = false;
+        ShowPresetName();
+    }
+
+    /// <summary>Shows the preset the bands match; none reads "Custom".</summary>
+    private void ShowPresetName()
+    {
+        var gains = BandGains;
+        _isUpdatingFileSettings = true;
+        EqualiserCombo.SelectedIndex = Array.FindIndex(SoundFilter.Presets, preset => preset.Gains.SequenceEqual(gains));
+        _isUpdatingFileSettings = false;
+    }
+
+    private void EqualiserCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingFileSettings || EqualiserCombo.SelectedIndex < 0)
+            return;
+        var gains = SoundFilter.Presets[EqualiserCombo.SelectedIndex].Gains;
+        _isUpdatingFileSettings = true;
+        for (var index = 0; index < gains.Length; index++)
+            _bandSliders[index].Value = gains[index];
+        _isUpdatingFileSettings = false;
+        SaveAdjustments();
+    }
+
+    private void LevelVolumeToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_isUpdatingFileSettings)
+            SaveAdjustments();
+    }
+
+    private void ApplySound()
+        => TryMpv(mpv => mpv.SetAudioFilters(_isSkipSilenceOn, SoundFilter.BuildChain(BandGains, LevelVolumeToggle.IsOn)));
+
+    /// <summary>
+    /// Runs once a slider rests: mpv rebuilds its audio filters for every change, and saving writes files.
+    /// The equaliser is for every video, colours are remembered for each one.
+    /// </summary>
+    private void SaveAdjustments()
+    {
+        _adjustTimer.Stop();
+        var gains = BandGains;
+        if (LevelVolumeToggle.IsOn != PlayerSettings.LevelVolume || !gains.SequenceEqual(PlayerSettings.EqualiserGains))
+        {
+            PlayerSettings.LevelVolume = LevelVolumeToggle.IsOn;
+            PlayerSettings.EqualiserGains = gains;
+            ApplySound();
+        }
+
+        if (_currentMedia is not { } media)
+            return;
+        var colours = ColourValues;
+        var changed = colours.Any(value => value != 0) ? colours : null;
+        if (!(TrackChoiceStore.Get(media.FilePath)?.Colours ?? []).SequenceEqual(changed ?? []))
+            TrackChoiceStore.SetColours(media.FilePath, changed);
     }
 
     // Zoom is a lasting preference; crop and aspect ratio are per video.
@@ -2008,7 +2163,7 @@ public sealed partial class PlayerView : UserControl
         SkipSilenceToggle.IsOn = on;
         if (!on)
             EndSilenceHurry();
-        TryMpv(mpv => mpv.SetSilenceDetection(on));
+        ApplySound();
     }
 
     private void SkipSilenceToggle_Toggled(object sender, RoutedEventArgs e)
@@ -2326,6 +2481,9 @@ public sealed partial class PlayerView : UserControl
 
         // Let text and list controls in the sheet keep their own keys.
         if (_isSheetOpen && e.OriginalSource is ComboBox or ComboBoxItem)
+            return;
+        if (_isSheetOpen && e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down
+            && e.OriginalSource is Slider slider && (_colourSliders.Contains(slider) || _bandSliders.Contains(slider)))
             return;
 
         e.Handled = HandlePlayerKey(e.Key, IsModifierDown(VirtualKey.Shift));

@@ -4,7 +4,6 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:views="using:Iris_MediaPlayer.Views"
-    xmlns:servers="using:Iris_MediaPlayer.Views.Servers"
     xmlns:stash="using:Iris_MediaPlayer.Views.Stash">
 
     <UserControl.Resources>
@@ -19,7 +18,6 @@
     <Grid>
         <views:JellyfinView x:Name="JellyfinPage" Visibility="Collapsed" />
         <stash:StashView x:Name="StashPage" Visibility="Collapsed" />
-        <servers:WebDavView x:Name="WebDavPage" Visibility="Collapsed" />
 
         <!-- No server yet: pick one to add. -->
         <ScrollViewer x:Name="Chooser" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
@@ -43,18 +41,6 @@
                             <StackPanel Spacing="4">
                                 <TextBlock Text="Jellyfin" FontSize="17" FontWeight="SemiBold" />
                                 <TextBlock Text="Films and shows with posters, cast and seasons." TextWrapping="Wrap"
-                                           Style="{StaticResource IrisCaptionTextStyle}" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource ServerCardStyle}" Tag="WebDav" AutomationProperties.Name="WebDAV" Click="AddServer_Click">
-                        <StackPanel Spacing="14">
-                            <Border Width="48" Height="48" CornerRadius="14" HorizontalAlignment="Left" Background="{StaticResource IrisAccentSoftBrush}">
-                                <FontIcon Glyph="&#xE8B7;" FontSize="20" Foreground="{StaticResource IrisAccentLightBrush}" />
-                            </Border>
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="WebDAV" FontSize="17" FontWeight="SemiBold" />
-                                <TextBlock Text="Videos in a NAS or cloud folder." TextWrapping="Wrap"
                                            Style="{StaticResource IrisCaptionTextStyle}" />
                             </StackPanel>
                         </StackPanel>

@@ -43,7 +43,7 @@ internal static class AppSettings
     private const string HomePageKey = "HomePage";
     private const string JellyfinOnHomeKey = "JellyfinOnHome";
     private const string StashOnHomeKey = "StashOnHome";
-    private const string FirstRunDoneKey = "FirstRunDone";
+    private const string FirstRunDoneKey = "WelcomeDone";
 
     private static readonly string[] DefaultHomeRows = ["Continue", "Added", "Recent"];
 
@@ -103,7 +103,7 @@ internal static class AppSettings
         set => Set(StashOnHomeKey, value);
     }
 
-    /// <summary>The first-run steps were finished or skipped, or this person already used Iris.</summary>
+    /// <summary>The first-run steps were finished or skipped. They're new after 1.4.0, so people who update see them once too.</summary>
     public static bool FirstRunDone
     {
         get => AppStorage.GetBool(FirstRunDoneKey) ?? false;

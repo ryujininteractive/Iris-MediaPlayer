@@ -6,7 +6,7 @@
     xmlns:controls="using:Iris_MediaPlayer.Views.Controls"
     TabFocusNavigation="Cycle">
 
-    <!-- Three steps over the whole window the first time Iris opens. Everything here is also in Settings. -->
+    <!-- Three steps over the whole window the first time this version of Iris opens. Everything here is also in Settings. -->
     <Grid Background="{StaticResource IrisBackgroundBrush}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
             <Grid>
@@ -39,12 +39,6 @@
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <FontIcon Glyph="&#xE774;" FontSize="15" />
                                 <TextBlock Text="Jellyfin" />
-                            </StackPanel>
-                        </Button>
-                        <Button Style="{StaticResource IrisGhostButtonStyle}" Tag="WebDav" Click="Connect_Click">
-                            <StackPanel Orientation="Horizontal" Spacing="10">
-                                <FontIcon Glyph="&#xE8B7;" FontSize="15" />
-                                <TextBlock Text="WebDAV" />
                             </StackPanel>
                         </Button>
                     </StackPanel>

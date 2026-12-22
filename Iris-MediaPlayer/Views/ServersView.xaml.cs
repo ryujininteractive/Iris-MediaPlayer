@@ -10,7 +10,7 @@ namespace Iris_MediaPlayer.Views;
 
 /// <summary>
 /// The media-servers section of the rail. Shows the server in front (<see cref="MediaServers.Active"/>):
-/// Jellyfin, Stash or WebDAV, each with its own pages and server menu. With nothing connected, or while
+/// Jellyfin or Stash, each with its own pages and server menu. With nothing connected, or while
 /// adding a server from the menu, it shows that server's connect screen (or a chooser).
 /// </summary>
 public sealed partial class ServersView : UserControl
@@ -24,7 +24,6 @@ public sealed partial class ServersView : UserControl
         InitializeComponent();
         JellyfinPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
         StashPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
-        WebDavPage.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
         // A server was added, removed or picked: whatever was being added is done with.
         MediaServers.Changed += () => DispatcherQueue.TryEnqueue(EndAdding);
         MediaServers.AddRequested += (kind, address) => DispatcherQueue.TryEnqueue(() =>
@@ -44,9 +43,6 @@ public sealed partial class ServersView : UserControl
                 case MediaServerKind.Stash:
                     StashPage.ShowConnect();
                     break;
-                case MediaServerKind.WebDav:
-                    WebDavPage.ShowConnect();
-                    break;
             }
         });
     }
@@ -55,7 +51,7 @@ public sealed partial class ServersView : UserControl
     {
         var menu = new VideoMenu(store, this);
         menu.PlayRequested += (_, request) => PlayRequested?.Invoke(this, request);
-        JellyfinPage.Menu = StashPage.Menu = WebDavPage.Menu = menu;
+        JellyfinPage.Menu = StashPage.Menu = menu;
     }
 
     /// <summary>Puts a server in front and opens one of its titles.</summary>
@@ -80,7 +76,6 @@ public sealed partial class ServersView : UserControl
         _adding = null;
         JellyfinPage.EndConnect();
         StashPage.EndConnect();
-        WebDavPage.EndConnect();
         Update();
     }
 
@@ -112,7 +107,6 @@ public sealed partial class ServersView : UserControl
         var kind = _adding ?? MediaServers.Active?.Kind ?? MediaServerKind.None;
         JellyfinPage.Visibility = kind == MediaServerKind.Jellyfin ? Visibility.Visible : Visibility.Collapsed;
         StashPage.Visibility = kind == MediaServerKind.Stash ? Visibility.Visible : Visibility.Collapsed;
-        WebDavPage.Visibility = kind == MediaServerKind.WebDav ? Visibility.Visible : Visibility.Collapsed;
         Chooser.Visibility = kind == MediaServerKind.None ? Visibility.Visible : Visibility.Collapsed;
         StashCard.Visibility = AppSettings.StashEnabled ? Visibility.Visible : Visibility.Collapsed;
         if (!_isActive)
@@ -126,8 +120,6 @@ public sealed partial class ServersView : UserControl
             StashPage.Activate();
         else
             StashPage.Deactivate();
-        if (kind == MediaServerKind.WebDav)
-            WebDavPage.Activate();
     }
 
     private void AddServer_Click(object sender, RoutedEventArgs e)
