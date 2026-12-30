@@ -80,7 +80,7 @@ public sealed partial class PlayerView : UserControl
     private const double SilenceSpeed = 4;
     private bool _isSkipSilenceOn;
     private bool _isHurryingSilence;
-    private double _silenceEndsAt = -1;
+    private double? _hurriedSilenceStart;
     private double _normalSpeed = 1;
 
     // Holding the mouse button (or a finger) on the video plays it fast until it's let go
@@ -180,6 +180,7 @@ public sealed partial class PlayerView : UserControl
 
         // Preview so player shortcuts win over focused buttons and sliders inside the player.
         PreviewKeyDown += Player_PreviewKeyDown;
+        LosingFocus += Player_LosingFocus;
         Loaded += (_, _) => WatchTitleBar();
     }
 
@@ -635,7 +636,7 @@ public sealed partial class PlayerView : UserControl
             mpv.SetSpeed(PlayerSettings.DefaultSpeed);
             _normalSpeed = PlayerSettings.DefaultSpeed;
             _isHurryingSilence = false;
-            _silenceEndsAt = -1;
+            _hurriedSilenceStart = null;
             ShowSoundSettings();
             SetSkipSilence(PlayerSettings.SkipSilence);
             ApplyColours();
@@ -721,8 +722,6 @@ public sealed partial class PlayerView : UserControl
                 _positionSeconds = position;
                 UpdateTimes();
                 SaveProgressIfDue();
-                if (_isHurryingSilence && _silenceEndsAt >= 0 && position >= _silenceEndsAt)
-                    EndSilenceHurry();
                 UpdateServerChapter();
                 UpdateSkipSegment();
                 break;
@@ -1981,6 +1980,8 @@ public sealed partial class PlayerView : UserControl
 
     private void SelectAudio(long trackId)
     {
+        // The old track's silence says nothing about the new one.
+        EndSilenceHurry();
         TryMpv(mpv => mpv.SetAudioTrack(trackId));
         _selectedAudioId = trackId;
         if (_currentMedia is { } media)
@@ -2177,8 +2178,8 @@ public sealed partial class PlayerView : UserControl
     /// <summary>
     /// mpv's silence detector reports where the last silence started and ended (both keys stay once
     /// seen, so the newer one tells whether it's quiet now). Quiet parts are played at
-    /// <see cref="SilenceSpeed"/>. The end is reported early, as audio is decoded ahead of what's
-    /// heard, so the hurry carries on until playback reaches the reported end.
+    /// <see cref="SilenceSpeed"/>. The end is reported before the voice gets there (see
+    /// <see cref="MpvPlayback.SetAudioFilters"/>), so normal speed comes back straight away.
     /// </summary>
     private void OnSilenceReport(string report)
     {
@@ -2198,23 +2199,16 @@ public sealed partial class PlayerView : UserControl
         }
 
         var isQuiet = start is not null && (end is null || start > end);
-        if (isQuiet && !_isHurryingSilence)
+        if (!isQuiet)
         {
-            if (_isPaused || !_isFileLoaded)
-                return;
-            _isHurryingSilence = true;
-            _silenceEndsAt = -1;
-            ApplySpeed();
+            EndSilenceHurry();
         }
-        else if (!isQuiet && _isHurryingSilence)
+        // After a jump mpv repeats the silence it was in, so each one counts only once.
+        else if (!_isHurryingSilence && start != _hurriedSilenceStart && !_isPaused && _isFileLoaded)
         {
-            // A little before the sound returns, so the first word isn't rushed. An end far from
-            // here (odd timestamps) isn't trusted; normal speed comes back straight away instead.
-            var resumeAt = (end ?? 0) - 0.25;
-            if (resumeAt > _positionSeconds && resumeAt - _positionSeconds < 10)
-                _silenceEndsAt = resumeAt;
-            else
-                EndSilenceHurry();
+            _isHurryingSilence = true;
+            _hurriedSilenceStart = start;
+            ApplySpeed();
         }
 
         static double? ReadSeconds(System.Text.Json.JsonElement root, string key)
@@ -2229,7 +2223,6 @@ public sealed partial class PlayerView : UserControl
         if (!_isHurryingSilence)
             return;
         _isHurryingSilence = false;
-        _silenceEndsAt = -1;
         ApplySpeed();
     }
 
@@ -2462,6 +2455,27 @@ public sealed partial class PlayerView : UserControl
         if (FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInsidePlayerOrDialog(focused))
             return;
         Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>
+    /// A click on something that can't take the keyboard (the space around the seek bar, the title)
+    /// makes WinUI focus the window's own scroll container, outside the player, and every shortcut
+    /// goes dead. Keep the keyboard in the player instead.
+    /// </summary>
+    private void Player_LosingFocus(UIElement sender, LosingFocusEventArgs e)
+    {
+        if (Visibility != Visibility.Visible || e.NewFocusedElement is not { } target)
+            return;
+        for (var parent = VisualTreeHelper.GetParent(this); parent is not null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (!ReferenceEquals(parent, target))
+                continue;
+            if (ReferenceEquals(e.OldFocusedElement, this))
+                e.TryCancel();
+            else
+                e.TrySetNewFocusedElement(this);
+            return;
+        }
     }
 
     private bool IsInsidePlayerOrDialog(DependencyObject element)

@@ -439,12 +439,16 @@ internal sealed class MpvPlayback : IDisposable
     /// <summary>
     /// Sets the audio chain: FFmpeg's silence detector when <paramref name="detectSilence"/> is on, then
     /// <paramref name="sound"/> (see <see cref="SoundFilter.BuildChain"/>). While detecting, mpv reports
-    /// "lavfi.silence_start" once the sound has stayed below -35 dB for half a second and
+    /// "lavfi.silence_start" once the sound has stayed below -50 dB for 1.3 seconds and
     /// "lavfi.silence_end" when it comes back, through the af-metadata/iris-silence property.
+    /// mpv changes speed for sound it hasn't prepared yet, so after the detector the sound is held
+    /// back for a second (aecho without the original, with its times put right again): the report
+    /// arrives before the voice does, and no speech is played fast. The wait before a silence counts
+    /// has to stay longer than that second, or the end of a sentence would be rushed.
     /// </summary>
     public void SetAudioFilters(bool detectSilence, string sound)
     {
-        var filters = detectSilence ? $"@{SilenceFilterLabel}:lavfi=[silencedetect=noise=-35dB:duration=0.5]" : string.Empty;
+        var filters = detectSilence ? $"@{SilenceFilterLabel}:lavfi=[silencedetect=noise=-50dB:duration=1.3,aecho=0:1:1000:1,asetpts=PTS-1/TB]" : string.Empty;
         if (sound.Length > 0)
             filters += $"{(filters.Length > 0 ? "," : "")}@iris-sound:lavfi=[{sound}]";
         lock (_gate)
